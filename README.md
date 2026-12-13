@@ -37,14 +37,29 @@ Product photos are from the seller listings. Quantities describe the basic proto
 
 See the [hardware guide](docs/HARDWARE.md) for installation details.
 
-## Wiring (signal lines)
+## Wiring and power supply
+
+```text
+Original panel            ESP32 bridge              Spa mainboard
++5V --------------------------+-------------------------- +5V
+                              |
+                             5V/VIN
+
+GND --------------------------+-------------------------- GND
+                              |
+                             GND
+
+DATA -------- GPIO4 [ESP32-S3 SuperMini] GPIO5 ----------- DATA
+```
+
+The prototype uses the existing 5 V supply and common ground from the spa harness. Power and ground pass through to the original panel; only the data conductor is separated into two independent segments. The ESP32 board is powered through its designated 5 V input, not its 3.3 V pin. The two data segments connect directly to separate GPIOs in the reported 3.3 V signaling installation.
 
 | ESP32 board | Control panel side | Mainboard side |
 |---|---|---|
 | ESP32-S3 SuperMini | GPIO4 | GPIO5 |
 | ESP32 DevKit | GPIO18 | GPIO23 |
 
-**This table is *not* the spa connector pinout.** Identify supply, ground and communication conductors with measurements, not wire colours. GPIOs tolerate **3.3 V only**. See [hardware documentation](docs/HARDWARE.md).
+Before reproducing this wiring, verify both data segments (including idle voltage and pull-ups) are compatible with 3.3 V GPIOs, and verify that the existing 5 V supply can support ESP32 peak current without affecting the original controller. Never connect 5 V to a GPIO. Do not connect an external USB supply simultaneously unless the board's power-path design permits it. The physical connector pin order and wire colours are not documented or verified here. See [hardware documentation](docs/HARDWARE.md).
 
 ## Installation
 
