@@ -25,6 +25,18 @@ Not all mainboard status bits or fault codes are known. Status mappings for pump
 
 See the [hardware installation guide](docs/HARDWARE.md#photos) for additional connector and control panel photographs.
 
+## Hardware & shopping list
+
+| Component | Product photo | Quantity | Purchase link |
+| --- | --- | --- | --- |
+| 3-pin connector set (male and female, terminals and seals) | <img src="docs/images/3-pin-connector.webp" alt="Three-pin connector set" width="160"> | 1 set | [AliExpress](https://www.aliexpress.com/item/1005008866776095.html) |
+| Compact enclosure with two cable glands (listed size: 90 × 35 × 24 mm) | <img src="docs/images/esp32-junction-box.webp" alt="Black enclosure with two cable glands" width="160"> | 1 | [AliExpress](https://www.aliexpress.com/item/1005010004180605.html) |
+| ESP32-S3 SuperMini (or classic ESP32 DevKit) | — | 1 | Board of your choice |
+
+Product photos are from the seller listings. Quantities describe the basic prototype; verify connector compatibility, enclosure fit and electrical suitability before ordering. The enclosure IP rating has not been independently verified.
+
+See the [hardware guide](docs/HARDWARE.md) for installation details.
+
 ## Wiring (signal lines)
 
 | ESP32 board | Control panel side | Mainboard side |
