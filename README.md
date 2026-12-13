@@ -54,6 +54,21 @@ Product photos are from the seller listings. Quantities describe the basic proto
 
 See the [hardware guide](docs/HARDWARE.md) for installation details.
 
+## Simple plug-in installation
+
+On the tested Avenli spa, the bridge can be installed behind the original control panel using the existing connector. No cutting of the original wiring harness is required when using matching inline connectors.
+
+1. Disconnect the spa from mains power and follow the manufacturer's instructions.
+2. Carefully remove the trim frame surrounding the control panel.
+3. Release the control panel and carefully lift it to access the connector underneath.
+4. Disconnect the original connector and insert the assembled ESP32 bridge between the control panel and the original wiring harness.
+5. Secure the enclosure and wiring, restore the original seals and refit the panel and trim frame.
+6. Once the installation has been checked and safely reassembled, test normal panel operation with Home Assistant control disabled before enabling remote control.
+
+<img src="docs/images/control-panel-connection.jpg" alt="Original control panel and accessible inline connector" width="360">
+
+The procedure describes the tested model; panel attachment and connector layout may differ on other models. Do not force the trim or panel, and do not compromise seals or original safety protections.
+
 ## Wiring and power supply
 
 ```text
