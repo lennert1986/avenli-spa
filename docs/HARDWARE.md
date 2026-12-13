@@ -27,7 +27,23 @@ The original working prototype photographs show:
 - The connector routed through an enclosure with a perimeter gasket
 - A Home Assistant dashboard with bubble, pump/filtration, heater and setpoint controls
 
-The images will be added to `docs/images/` after safe media upload.
+### ESP32 and enclosure
+
+<img src="images/esp32-enclosure.jpg" alt="ESP32-S3 SuperMini with compact enclosure and cable gland" width="420">
+
+### Control panel connection
+
+<img src="images/control-panel-connection.jpg" alt="Original control panel and three-contact inline connector" width="420">
+
+### Inline connector inside the spa housing
+
+<img src="images/inline-connector.jpg" alt="Mated inline connector inside the gasketed spa housing" width="420">
+
+### Home Assistant
+
+<img src="images/home-assistant.png" alt="Home Assistant spa controls and temperature sensors" width="340">
+
+The photographs document the prototype, not a certified waterproof or electrical safety installation. The screenshot uses Danish entity names.
 
 ## Installation precautions
 
