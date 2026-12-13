@@ -14,6 +14,10 @@ Product photos are from the seller listings. Quantities describe the basic proto
 
 Connector series and enclosure IP rating **have not been independently verified**. Do not claim a certified waterproof installation solely based on appearance or vendor listing.
 
+## Supported microcontrollers
+
+Use an ESP32-S3 or classic dual-core ESP32. ESP8266 and single-core ESP32 variants are not supported. See [why ESP8266 is not supported](../README.md#why-esp8266-is-not-supported) for the timing and architecture rationale.
+
 ## Wiring and power supply
 
 ```text
