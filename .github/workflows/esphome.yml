@@ -39,6 +39,8 @@ jobs:
           new = """      type: local
                 path: ../components"""
           for path in Path("examples").glob("*.yaml"):
+              if path.name == "secrets.yaml":
+                  continue
               content = path.read_text()
               if old not in content:
                   raise SystemExit(f"Could not find GitHub component declaration in {path}")
