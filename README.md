@@ -28,20 +28,21 @@ Not all mainboard status bits or fault codes are known. Status mappings for pump
 
 ## Installation
 
-The verified source release is V1.9.1. Use the complete `avenli-spa-V1.9.1.zip` source distribution for the ESPHome component and example YAML. The code files are being prepared for publishing under `my_components/avenli_bus_v4/`; this repository README is the initial documentation commit.
+The verified source release is V1.9.1. Use the complete `avenli-spa-V1.9.1.zip` source distribution for the ESPHome component and example YAML. The original V1.9.1 implementation is published under `components/avenli_bus_v4/`. All three component source files have been verified against the field-tested archive using matching Git blob hashes. **GitHub-source compilation and hardware validation have not yet been rerun.**
 
-Once the source is published, the supported local configuration is:
+ESPHome can now load the component directly from GitHub:
 
 ```yaml
 external_components:
   - source:
-      type: local
-      path: my_components
+      type: git
+      url: https://github.com/lennert1986/avenli-spa
+      ref: main
     components:
       - avenli_bus_v4
 ```
 
-ESPHome's cloud/GitHub source installation will be documented **after the full component code is committed and tested**.
+Use the full sanitized examples in [`examples/esp32-s3-supermini.yaml`](examples/esp32-s3-supermini.yaml) or [`examples/esp32-devkit.yaml`](examples/esp32-devkit.yaml), and populate your private `secrets.yaml` using [`examples/secrets.yaml.example`](examples/secrets.yaml.example). Pin to a release tag after verification rather than tracking `main` for long-term deployments.
 
 ### Never commit live credentials
 
