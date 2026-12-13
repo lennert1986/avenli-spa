@@ -1,0 +1,120 @@
+  if (t >= 1 && t <= 60 && temp_sensor_ != nullptr &&
+      (!temp_sensor_->has_state() || temp_sensor_->state != t))
+    temp_sensor_->publish_state(t);
+
+  main_status_ = p[1];
+  have_main_status_ = true;
+
+  const bool bubbles = (p[1] >> BIT_BUBBLES) & 1U;
+  const bool pump = (p[1] >> BIT_PUMP) & 1U;
+  const bool heater = (p[1] >> BIT_HEATER) & 1U;
+  if (bubbles_sensor_ != nullptr &&
+      (!bubbles_sensor_->has_state() || bubbles_sensor_->state != bubbles))
+    bubbles_sensor_->publish_state(bubbles);
+  if (pump_sensor_ != nullptr &&
+      (!pump_sensor_->has_state() || pump_sensor_->state != pump))
+    pump_sensor_->publish_state(pump);
+  if (heater_sensor_ != nullptr &&
+      (!heater_sensor_->has_state() || heater_sensor_->state != heater))
+    heater_sensor_->publish_state(heater);
+}
+
+void AvenliBusV4::loop() {
+  if (packet_queue_ == nullptr) return;
+
+  PacketEvent event{};
+  uint8_t handled = 0;
+  while (handled++ < 12 && xQueueReceive(packet_queue_, &event, 0) == pdTRUE)
+    process_packet_(event);
+
+  // Fallback reported by the decoder task
+  const uint8_t reason = fallback_reason_;
+  if (reason != 0) {
+    fallback_reason_ = 0;
+    const char *txt = reason == 1 ? "for mange checksumfejl fra display"
+                      : reason == 2 ? "ingen telegrammer sendt til mainboard i 2 sek."
+                                    : "gentagne kollisioner på mainboard-bussen";
+    ESP_LOGW(TAG, "FALLBACK til ren gennemkobling: %s", txt);
+    for (uint8_t i = 0; i < 3; i++) toggle_pending_[i] = false;
+    if (control_switch_ != nullptr) control_switch_->publish_state(false);
+  }
+
+  if (control_active_ != last_control_active_published_) {
+    last_control_active_published_ = control_active_;
+    ESP_LOGI(TAG, "Tilstand: %s", control_active_ ? "HA-STYRING AKTIV (store-and-forward)"
+                                                  : "ren gennemkobling");
+  }
+
+  handle_toggle_mode_();
+
+  // Keep the HA switches showing what the mainboard actually does.
+  const uint32_t now_ms = millis();
+  if (have_main_status_ && now_ms - last_switch_sync_ms_ >= 3000) {
+    last_switch_sync_ms_ = now_ms;
+    const bool bubbles = (main_status_ >> BIT_BUBBLES) & 1U;
+    const bool pump = (main_status_ >> BIT_PUMP) & 1U;
+    const bool heater = (main_status_ >> BIT_HEATER) & 1U;
+    if (bubbles_switch_ != nullptr && bubbles_switch_->state != bubbles && !toggle_pending_[BIT_BUBBLES])
+      bubbles_switch_->publish_state(bubbles);
+    if (pump_switch_ != nullptr && pump_switch_->state != pump && !toggle_pending_[BIT_PUMP])
+      pump_switch_->publish_state(pump);
+    if (heater_switch_ != nullptr && heater_switch_->state != heater && !toggle_pending_[BIT_HEATER])
+      heater_switch_->publish_state(heater);
+  }
+
+  if (debug_level_ >= 1 && now_ms - last_stats_ms_ >= 5000) {
+    last_stats_ms_ = now_ms;
+    log_stats_();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Logging
+// ---------------------------------------------------------------------------
+static void bits8_(uint8_t v, char *out) {
+  for (int bit = 7; bit >= 0; bit--) *out++ = ((v >> bit) & 1U) ? '1' : '0';
+  *out = 0;
+}
+
+// debug_level 2: changed telegrams, checksum failures, patches
+// debug_level 3: every telegram
+void AvenliBusV4::log_packet_(const PacketEvent &event, bool changed, const uint8_t *prev) {
+  const bool ok = event.checksum_ok != 0;
+  if (debug_level_ < 2) return;
+  if (debug_level_ == 2 && ok && !changed) return;
+
+  const uint8_t *p = event.packet;
+  const char *src;
+  if (event.from_display) src = "DISP  ";
+  else src = (p[1] & 0x08) ? "MAIN-F" : "MAIN-C";
+
+  char b1[9], x1[9];
+  bits8_(p[1], b1);
+  if (prev != nullptr) bits8_(static_cast<uint8_t>(p[1] ^ prev[1]), x1);
+  else strcpy(x1, "--------");
+
+  const char *tag = !ok ? "CSFAIL" : (changed ? "CHANGE" : "same  ");
+  ESP_LOGI(TAG, "%s t=%u %s %02X %02X %02X %02X  b0=%3u b1=%s xor=%s", tag,
+           static_cast<unsigned>(event.t_ms), src, p[0], p[1], p[2], p[3], p[0], b1, x1);
+  if (event.from_display && event.patched) {
+    const uint8_t *s = event.sent;
+    char sb[9];
+    bits8_(s[1], sb);
+    ESP_LOGI(TAG, "PATCH  t=%u -> MAIN %02X %02X %02X %02X  b0=%3u b1=%s",
+             static_cast<unsigned>(event.t_ms), s[0], s[1], s[2], s[3], s[0], sb);
+  }
+}
+
+static unsigned fix_min_(uint16_t v) { return v == 0xFFFF ? 0U : static_cast<unsigned>(v); }
+static unsigned fix_min32_(uint32_t v) { return v == 0xFFFFFFFF ? 0U : static_cast<unsigned>(v); }
+
+void AvenliBusV4::log_stats_() {
+  ESP_LOGI(TAG,
+           "STATS DISP pk=%u ok=%u bad=%u abort=%u drop=%u | MAIN pk=%u ok=%u bad=%u abort=%u "
+           "drop=%u | fwd D->M=%u M->D=%u | qdrop=%u changes=%u",
+           static_cast<unsigned>(display_.candidates), static_cast<unsigned>(display_.valid),
+           static_cast<unsigned>(display_.bad), static_cast<unsigned>(display_.aborted),
+           static_cast<unsigned>(display_.dropped), static_cast<unsigned>(main_.candidates),
+           static_cast<unsigned>(main_.valid), static_cast<unsigned>(main_.bad),
+           static_cast<unsigned>(main_.aborted), static_cast<unsigned>(main_.dropped),
+           static_cast<unsigned>(forwarded_display_edges_),
