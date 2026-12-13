@@ -4,9 +4,13 @@ The working prototype uses an ESP32-S3 SuperMini, small plastic electronics encl
 
 ## Components and purchase references
 
-- [Three-contact inline connectors (AliExpress product 1005008866776095)](https://www.aliexpress.com/item/1005008866776095.html)
-- [Small enclosure (AliExpress product 1005010004180605)](https://www.aliexpress.com/item/1005010004180605.html)
-- ESP32-S3 SuperMini or classic ESP32 DevKit.
+| Component | Product photo | Quantity | Purchase link |
+| --- | --- | --- | --- |
+| 3-pin connector set (male and female, terminals and seals) | <img src="images/3-pin-connector.webp" alt="Three-pin connector set" width="160"> | 1 set | [AliExpress](https://www.aliexpress.com/item/1005008866776095.html) |
+| Compact enclosure with two cable glands (listed size: 90 × 35 × 24 mm) | <img src="images/esp32-junction-box.webp" alt="Black enclosure with two cable glands" width="160"> | 1 | [AliExpress](https://www.aliexpress.com/item/1005010004180605.html) |
+| ESP32-S3 SuperMini (or classic ESP32 DevKit) | — | 1 | Board of your choice |
+
+Product photos are from the seller listings. Quantities describe the basic prototype; verify connector compatibility, enclosure fit and electrical suitability before ordering. The enclosure IP rating has not been independently verified.
 
 Connector series and enclosure IP rating **have not been independently verified**. Do not claim a certified waterproof installation solely based on appearance or vendor listing.
 
