@@ -1,3 +1,9 @@
+# WARNING: Experimental unofficial spa integration. Use at your own risk.
+# Not a safety controller. Never bypass original safety protections.
+# Verify electrical compatibility and follow manufacturer instructions.
+# No warranty; liability limited to the extent permitted by law.
+# Read https://github.com/lennert1986/avenli-spa/blob/main/DISCLAIMER.md
+
 esphome:
   name: avenli-spa-esp32
   friendly_name: Avenli Spa ESP32
