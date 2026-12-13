@@ -1,5 +1,8 @@
 # Hardware and physical installation
 
+> [!WARNING]
+> Read the [full disclaimer and safety warning](../DISCLAIMER.md) before installation. This experimental modification is undertaken at your own risk; never bypass original safety protections.
+
 The working prototype uses an ESP32-S3 SuperMini, small plastic electronics enclosure with cable gland, and 3-contact sealed inline connectors between the original Avenli control panel and mainboard.
 
 ## Components and purchase references
