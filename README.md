@@ -1,4 +1,4 @@
-# Avenli SPA · ESPHome Bridge
+# Avenli & Compatible Spas – ESPHome / Home Assistant Integration
 
 **Version:** 1.9.1 (working field installation) · **Status:** experimental hardware integration
 
@@ -17,6 +17,22 @@ An ESP32 sits between the original Avenli spa control panel and mainboard. It fo
 - Protocol reverse engineering: 4-byte packets, additive checksum, Celsius/Fahrenheit frames
 
 Not all mainboard status bits or fault codes are known. Status mappings for pump and heating are provisional pending more tests.
+
+## Supported and potentially compatible spa brands
+
+| Brand | Compatibility |
+| --- | --- |
+| Avenli | Field-tested on the project author's spa |
+| Jilong | Candidate — untested |
+| JLeisure | Candidate — untested |
+| Wave Spa | Candidate — untested |
+| Dellonda | Candidate — untested |
+| CosySpa | Candidate — untested |
+| Seizeen | Candidate — untested |
+
+Several brands appear to use similar control panels or possibly share an OEM platform. Identical appearance does not establish electrical or protocol compatibility. Only the author's Avenli installation has been field-tested so far.
+
+Own one of these spas? Help us identify compatible models by submitting model numbers, panel photos and protocol observations. See the [compatibility tracker and validation checklist](docs/COMPATIBILITY.md).
 
 ## Why ESP8266 is not supported
 
@@ -129,6 +145,8 @@ Use the full sanitized examples in [`examples/esp32-s3-supermini.yaml`](examples
 Replace example ESPHome `api.encryption.key` and fallback AP passwords. Keep Wi-Fi credentials in local `secrets.yaml`, which must not be tracked. If the example keys were ever deployed, rotate them before publishing.
 
 ## Documentation
+
+- [Spa compatibility tracker](docs/COMPATIBILITY.md)
 
 - [Disclaimer and safety warning](DISCLAIMER.md)
 
