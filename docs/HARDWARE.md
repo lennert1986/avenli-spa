@@ -60,7 +60,20 @@ The prototype uses the existing 5 V supply and common ground from the spa harnes
 | Panel data | GPIO4 | GPIO18 |
 | Mainboard data | GPIO5 | GPIO23 |
 
-Before reproducing this wiring, verify both data segments (including idle voltage and pull-ups) are compatible with 3.3 V GPIOs, and verify that the existing 5 V supply can support ESP32 peak current without affecting the original controller. Never connect 5 V to a GPIO. Do not connect an external USB supply simultaneously unless the board's power-path design permits it. The physical connector pin order and wire colours are not documented or verified here.
+Before reproducing this wiring, verify both data segments (including idle voltage and pull-ups) are compatible with 3.3 V GPIOs, and verify that the existing 5 V supply can support ESP32 peak current without affecting the original controller. Never connect 5 V to a GPIO. Do not connect an external USB supply simultaneously unless the board's power-path design permits it. The numbered pin assignment for the tested model is documented below; wire colours and compatibility with other models are not verified.
+
+### Original 3-pin connector pinout
+
+The original connectors have numbered contacts. The following pin assignment was reported by the project author for the tested Avenli spa:
+
+| Marked pin | Signal | ESP32 bridge connection |
+| --- | --- | --- |
+| 1 | +5 V | Pass through to the panel and branch to ESP32 5V/VIN |
+| 2 | DATA (3.3 V logic) | Separate panel and mainboard data segments; connect to GPIO4/GPIO5 on ESP32-S3 or GPIO18/GPIO23 on classic ESP32 |
+| 3 | GND | Pass through to the panel and branch to ESP32 GND |
+
+Use the molded contact numbers, not wire colours or an assumed viewing orientation. Male and female connector faces may appear mirrored. Verify the assignment and signal voltages on your specific model before connecting the ESP32. Never connect pin 1 to a GPIO.
+
 
 ## Signal GPIOs
 
@@ -69,7 +82,7 @@ Before reproducing this wiring, verify both data segments (including idle voltag
 | ESP32-S3 SuperMini | GPIO4 | GPIO5 |
 | Classic ESP32 DevKit | GPIO18 | GPIO23 |
 
-Both lines are implemented as bidirectional open-drain interfaces in the project firmware. **GPIO voltage must not exceed 3.3 V.** The above is not a connector pin assignment. Signal, ground and power contacts must be verified by electrical measurement and reference to the actual hardware.
+Both lines are implemented as bidirectional open-drain interfaces in the project firmware. **GPIO voltage must not exceed 3.3 V.** The GPIO table describes ESP32 connections; use the numbered connector pinout above and verify signal, ground and power contacts on the actual hardware.
 
 ## Photos
 
