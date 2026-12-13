@@ -1,0 +1,120 @@
+  }
+}
+
+// A complete telegram from the display has been decoded.
+void AvenliBusV4::on_display_frame_(const uint8_t *p, bool ok, uint8_t *sent, bool &patched) {
+  memcpy(sent, p, 4);
+  patched = false;
+
+  if (!ok) {
+    // Never forward or patch a telegram we could not read.
+    if (consecutive_display_bad_ < 255) consecutive_display_bad_++;
+    if (control_active_ && consecutive_display_bad_ >= FALLBACK_BAD_DISPLAY) enter_fallback_(1);
+    return;
+  }
+  consecutive_display_bad_ = 0;
+
+  if (!control_active_) {
+    // Pass-through: just track the panel so a later switch-over starts clean.
+    if (p[2] == 0x55) {
+      last_display_byte0_ = p[0];
+      last_display_byte1_ = p[1];
+      have_last_display_ = true;
+    }
+    return;
+  }
+
+  build_patched_(p, sent);
+  patched = memcmp(p, sent, 4) != 0;
+
+  // Hand over to the transmitter. A newer telegram replaces an unsent one.
+  memcpy(tx_pending_packet_, sent, 4);
+  tx_pending_since_us_ = now_us32();
+  tx_pending_ = true;
+}
+
+void AvenliBusV4::build_patched_(const uint8_t *in, uint8_t *out) {
+  memcpy(out, in, 4);
+  // Only the known command telegram is modified. Anything else is forwarded as is.
+  if (in[2] != 0x55) return;
+
+  // Panel activity cancels Home Assistant overrides ("last change wins").
+  if (have_last_display_) {
+    const uint8_t changed = static_cast<uint8_t>((in[1] ^ last_display_byte1_) & CONTROL_MASK);
+    if (changed != 0 && command_mode_ == COMMAND_MODE_LEVEL) {
+      const uint16_t w = override_word_;
+      const uint8_t mask = static_cast<uint8_t>((w >> 8) & ~changed);
+      const uint8_t val = static_cast<uint8_t>(w & mask);
+      override_word_ = static_cast<uint16_t>((mask << 8) | val);
+    }
+    if (in[0] != last_display_byte0_) setpoint_override_ = -1;
+  }
+  last_display_byte0_ = in[0];
+  last_display_byte1_ = in[1];
+  have_last_display_ = true;
+
+  uint8_t b1 = in[1];
+  if (command_mode_ == COMMAND_MODE_LEVEL) {
+    const uint16_t w = override_word_;
+    const uint8_t mask = static_cast<uint8_t>((w >> 8) & CONTROL_MASK);
+    const uint8_t val = static_cast<uint8_t>(w & CONTROL_MASK);
+    b1 = static_cast<uint8_t>((b1 & ~mask) | (val & mask));
+  } else {
+    for (uint8_t i = 0; i < 3; i++) {
+      if (press_frames_[i] > 0) {
+        b1 |= static_cast<uint8_t>(1U << i);
+        press_frames_[i] = static_cast<uint8_t>(press_frames_[i] - 1);
+      }
+    }
+  }
+  out[1] = b1;
+
+  // Setpoint. HA always works in Celsius. Display byte1 bit 4 = 1 means the panel
+  // sends its setpoint in Fahrenheit (observed 62 10 55 C7 = 98 F = 37 C).
+  const int16_t sp = setpoint_override_;
+  if (sp >= min_setpoint_ && sp <= max_setpoint_) {
+    if (in[1] & DISPLAY_FAHRENHEIT_BIT) {
+      if (in[0] >= 50 && in[0] <= 113) out[0] = c_to_f_(static_cast<uint8_t>(sp));
+    } else {
+      if (in[0] >= 10 && in[0] <= 45) out[0] = static_cast<uint8_t>(sp);
+    }
+  }
+
+  out[3] = static_cast<uint8_t>(out[0] + out[1] + out[2]);
+}
+
+// Switch between pass-through and control only while the display bus is idle.
+void AvenliBusV4::manage_mode_() {
+  const uint32_t now = now_us32();
+
+  if (control_active_) {
+    if (consecutive_collisions_ >= FALLBACK_COLLISIONS) enter_fallback_(3);
+    else if (static_cast<int32_t>(now - last_tx_ok_us_) > static_cast<int32_t>(FALLBACK_NO_TX_US))
+      enter_fallback_(2);
+  }
+
+  if (control_requested_ == control_active_) return;
+  if (tx_active_) return;
+  if (gpio_get_level_fast(display_gpio_) == 0) return;
+  if (now - display_.last_edge_us < IDLE_BEFORE_TX_US) return;
+
+  if (control_requested_) {
+    bridge_display_to_mainboard_ = false;
+    gpio_set_level_fast(main_gpio_, 1);
+    last_tx_ok_us_ = now;
+    consecutive_collisions_ = 0;
+    consecutive_display_bad_ = 0;
+    control_active_ = true;
+  } else {
+    tx_pending_ = false;
+    gpio_set_level_fast(main_gpio_, 1);
+    override_word_ = 0;
+    setpoint_override_ = -1;
+    for (uint8_t i = 0; i < 3; i++) press_frames_[i] = 0;
+    bridge_display_to_mainboard_ = bridge_d2m_cfg_;
+    control_active_ = false;
+  }
+}
+
+void AvenliBusV4::enter_fallback_(uint8_t reason) {
+  if (!control_requested_) return;  // already on its way out
