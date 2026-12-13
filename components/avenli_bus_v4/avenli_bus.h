@@ -1,0 +1,276 @@
+#pragma once
+
+#include <cstdint>
+#include "driver/gpio.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "esp_attr.h"
+#include "esp_timer.h"
+#include "esphome/core/component.h"
+#include "esphome/core/gpio.h"
+#include "esphome/components/sensor/sensor.h"
+#include "esphome/components/binary_sensor/binary_sensor.h"
+#include "esphome/components/switch/switch.h"
+#include "esphome/components/number/number.h"
+
+namespace esphome {
+namespace avenli_bus_v4 {
+
+class AvenliBusV4;
+
+// Function ids for switches
+enum : uint8_t {
+  FN_PUMP = 0,
+  FN_BUBBLES = 1,
+  FN_HEATER = 2,
+  FN_CONTROL = 10,  // master switch "HA-styring aktiv"
+};
+
+enum CommandMode : uint8_t {
+  COMMAND_MODE_LEVEL = 0,   // display sends a steady state bit
+  COMMAND_MODE_TOGGLE = 1,  // display sends a short key press
+};
+
+class AvenliControlSwitchV4 : public switch_::Switch {
+ public:
+  void set_parent(AvenliBusV4 *p) { parent_ = p; }
+  void set_function(uint8_t f) { function_ = f; }
+
+ protected:
+  void write_state(bool state) override;
+  AvenliBusV4 *parent_{nullptr};
+  uint8_t function_{0};
+};
+
+class AvenliSetpointNumberV4 : public number::Number {
+ public:
+  void set_parent(AvenliBusV4 *p) { parent_ = p; }
+
+ protected:
+  void control(float value) override;
+  AvenliBusV4 *parent_{nullptr};
+};
+
+class AvenliBusV4 : public Component {
+ public:
+  void setup() override;
+  void loop() override;
+  void dump_config() override;
+  float get_setup_priority() const override { return setup_priority::HARDWARE; }
+
+  void set_display_bus_pin(InternalGPIOPin *p) { display_pin_ = p; }
+  void set_mainboard_bus_pin(InternalGPIOPin *p) { main_pin_ = p; }
+  void set_bridge_enabled(bool v) { bridge_enabled_ = v; }
+  void set_bridge_display_to_mainboard(bool v) {
+    bridge_display_to_mainboard_ = v;
+    bridge_d2m_cfg_ = v;
+  }
+  void set_bridge_mainboard_to_display(bool v) { bridge_mainboard_to_display_ = v; }
+  void set_debug_level(uint8_t v) { debug_level_ = v; }
+  void set_max_setpoint(uint8_t v) { max_setpoint_ = v; }
+  void set_min_setpoint(uint8_t v) { min_setpoint_ = v; }
+  void set_command_mode(uint8_t v) { command_mode_ = v; }
+  void set_current_temperature_sensor(sensor::Sensor *s) { temp_sensor_ = s; }
+  void set_setpoint_sensor(sensor::Sensor *s) { setpoint_sensor_ = s; }
+  void set_pump_sensor(binary_sensor::BinarySensor *s) { pump_sensor_ = s; }
+  void set_bubbles_sensor(binary_sensor::BinarySensor *s) { bubbles_sensor_ = s; }
+  void set_heater_sensor(binary_sensor::BinarySensor *s) { heater_sensor_ = s; }
+  void set_control_switch(uint8_t f, AvenliControlSwitchV4 *s);
+  void set_setpoint_number(AvenliSetpointNumberV4 *n) { setpoint_number_ = n; }
+
+  // Called from Home Assistant (core 1)
+  void set_control_state(uint8_t function, bool state);
+  void set_setpoint_request(float value);
+
+ protected:
+  static constexpr uint16_t BUF_SIZE = 1024;
+  static constexpr uint16_t BUF_MASK = BUF_SIZE - 1;
+
+  struct Edge {
+    uint16_t us;
+    uint8_t level;
+  };
+
+  struct Side {
+    volatile Edge buf[BUF_SIZE]{};
+    volatile uint16_t head{0};
+    volatile uint16_t tail{0};
+    volatile uint32_t last_edge_us{0};
+    volatile uint32_t edges{0};
+    volatile uint32_t dropped{0};
+
+    // Prevent the edge mirrored to the opposite GPIO from being mirrored back.
+    volatile int8_t suppress_level{-1};
+    volatile uint32_t suppress_until_us{0};
+
+    bool header{false};
+    uint8_t n{0};
+    uint16_t lows[32]{};
+    uint8_t packet[4]{};
+    uint32_t headers{0};
+    uint32_t candidates{0};
+    uint32_t valid{0};
+    uint32_t bad{0};
+    uint32_t aborted{0};
+    uint16_t last_header_low_us{0};
+    uint16_t last_header_high_us{0};
+    uint16_t pending_low_us{0};
+    uint16_t short_low_min{0xFFFF};
+    uint16_t short_low_max{0};
+    uint16_t long_low_min{0xFFFF};
+    uint16_t long_low_max{0};
+    uint16_t high_min{0xFFFF};
+    uint16_t high_max{0};
+
+    // Frame timing (absolute, approximate, written by decoder task)
+    uint32_t frame_start_us{0};
+    uint32_t frame_end_us{0};
+  };
+
+  struct PacketEvent {
+    uint8_t packet[4];
+    uint8_t sent[4];  // display only: what was actually sent to mainboard
+    uint8_t from_display;
+    uint8_t checksum_ok;
+    uint8_t is_poll;
+    uint8_t patched;  // display only: sent != packet
+    uint32_t t_ms;
+  };
+
+  // ---- pins / bridge ----
+  InternalGPIOPin *display_pin_{nullptr};
+  InternalGPIOPin *main_pin_{nullptr};
+  gpio_num_t display_gpio_{GPIO_NUM_NC};
+  gpio_num_t main_gpio_{GPIO_NUM_NC};
+  Side display_{};
+  Side main_{};
+
+  volatile bool bridge_enabled_{true};
+  volatile bool bridge_display_to_mainboard_{true};
+  volatile bool bridge_mainboard_to_display_{true};
+  bool bridge_d2m_cfg_{true};
+  uint8_t debug_level_{2};
+
+  // ---- control configuration ----
+  uint8_t max_setpoint_{40};
+  uint8_t min_setpoint_{20};
+  uint8_t command_mode_{COMMAND_MODE_LEVEL};
+
+  // ---- control state (shared core 0 / core 1) ----
+  volatile bool control_requested_{false};  // set by HA
+  volatile bool control_active_{false};     // actual mode, set by decoder task
+  volatile uint8_t fallback_reason_{0};     // set by decoder task, read+cleared by loop
+  // LEVEL mode: one 16-bit word = (mask << 8) | value, so one write is atomic.
+  volatile uint16_t override_word_{0};
+  // Setpoint override, -1 = none (follow display)
+  volatile int16_t setpoint_override_{-1};
+  // TOGGLE mode: frames left to hold the "pressed" bit, per bit 0..2
+  volatile uint8_t press_frames_[3]{0, 0, 0};
+
+  // decoder-task-only
+  uint8_t last_display_byte0_{0};
+  uint8_t last_display_byte1_{0};
+  bool have_last_display_{false};
+  uint8_t consecutive_display_bad_{0};
+
+  // ---- transmitter (display -> mainboard, store-and-forward) ----
+  static constexpr uint8_t TX_MAX_STEPS = 70;
+  esp_timer_handle_t tx_timer_{nullptr};
+  uint16_t tx_dur_[TX_MAX_STEPS]{};
+  uint8_t tx_lvl_[TX_MAX_STEPS]{};
+  uint8_t tx_count_{0};
+  volatile uint8_t tx_idx_{0};
+  volatile bool tx_active_{false};
+  volatile bool tx_pending_{false};
+  uint8_t tx_pending_packet_[4]{};
+  uint32_t tx_pending_since_us_{0};
+  volatile uint32_t tx_sent_{0};
+  volatile uint32_t tx_collisions_{0};
+  volatile uint32_t tx_dropped_busy_{0};
+  volatile uint8_t consecutive_collisions_{0};
+  volatile uint32_t last_tx_ok_us_{0};
+  volatile uint32_t main_edges_ignored_{0};
+
+  // ---- gap statistics (decoder task) ----
+  uint32_t gap_d2m_min_{0xFFFFFFFF};
+  uint32_t gap_d2m_max_{0};
+  uint32_t gap_m2d_min_{0xFFFFFFFF};
+  uint32_t gap_m2d_max_{0};
+
+  // ---- tasks / queue ----
+  TaskHandle_t decoder_task_handle_{nullptr};
+  QueueHandle_t packet_queue_{nullptr};
+  volatile uint32_t packet_queue_dropped_{0};
+  uint32_t last_stats_ms_{0};
+  uint32_t main_polls_{0};
+  volatile uint32_t forwarded_display_edges_{0};
+  volatile uint32_t forwarded_main_edges_{0};
+  volatile uint32_t suppressed_display_edges_{0};
+  volatile uint32_t suppressed_main_edges_{0};
+
+  // ---- change detection for log (core 1) ----
+  uint8_t last_seen_[3][4]{};
+  bool have_last_[3]{false, false, false};
+  uint32_t changes_logged_{0};
+
+  // ---- entities ----
+  sensor::Sensor *temp_sensor_{nullptr};
+  sensor::Sensor *setpoint_sensor_{nullptr};
+  binary_sensor::BinarySensor *pump_sensor_{nullptr};
+  binary_sensor::BinarySensor *bubbles_sensor_{nullptr};
+  binary_sensor::BinarySensor *heater_sensor_{nullptr};
+  AvenliControlSwitchV4 *pump_switch_{nullptr};
+  AvenliControlSwitchV4 *bubbles_switch_{nullptr};
+  AvenliControlSwitchV4 *heater_switch_{nullptr};
+  AvenliControlSwitchV4 *control_switch_{nullptr};
+  AvenliSetpointNumberV4 *setpoint_number_{nullptr};
+
+  // ---- core 1 state ----
+  uint8_t display_setpoint_{0};      // last setpoint seen from display
+  bool have_main_status_{false};
+  uint8_t main_status_{0};           // last byte1 from mainboard (C telegram)
+  // TOGGLE mode closed loop
+  bool toggle_pending_[3]{false, false, false};
+  bool toggle_target_[3]{false, false, false};
+  uint8_t toggle_attempts_[3]{0, 0, 0};
+  uint32_t toggle_last_press_ms_[3]{0, 0, 0};
+  bool last_control_active_published_{false};
+  uint8_t last_sent_display_[4]{};
+  uint32_t last_switch_sync_ms_{0};
+
+  // ---- ISR / tasks ----
+  static void IRAM_ATTR display_isr_(AvenliBusV4 *self);
+  static void IRAM_ATTR main_isr_(AvenliBusV4 *self);
+  void IRAM_ATTR edge_isr_(Side &src, Side &dst, gpio_num_t src_gpio,
+                           gpio_num_t dst_gpio, bool from_display);
+
+  static void decoder_task_entry_(void *arg);
+  void decoder_task_();
+  bool pop_(Side &s, Edge &e);
+  void drain_(Side &s, bool from_display);
+  void process_edge_(Side &s, Edge e, bool from_display);
+  void decode_(Side &s);
+  void on_display_frame_(const uint8_t *p, bool ok, uint8_t *sent, bool &patched);
+  void build_patched_(const uint8_t *in, uint8_t *out);
+  void enqueue_packet_(const uint8_t *p, const uint8_t *sent, bool from_display,
+                       bool checksum_ok, bool poll, bool patched);
+  void manage_mode_();
+  void try_start_tx_();
+  void enter_fallback_(uint8_t reason);
+
+  static void tx_timer_cb_(void *arg);
+  void tx_step_();
+
+  bool checksum_(const uint8_t *p) const;
+  bool is_poll_(const uint8_t *p) const;
+  void log_packet_(const PacketEvent &event, bool changed, const uint8_t *prev);
+  void process_packet_(const PacketEvent &event);
+  void publish_main_(const uint8_t *p);
+  void publish_display_(const uint8_t *p);
+  void handle_toggle_mode_();
+  void log_stats_();
+};
+
+}  // namespace avenli_bus_v4
+}  // namespace esphome
