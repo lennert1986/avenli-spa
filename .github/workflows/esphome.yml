@@ -1,0 +1,53 @@
+name: ESPHome firmware build
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    name: Compile ${{ matrix.board }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        board:
+          - esp32-devkit.yaml
+          - esp32-s3-supermini.yaml
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Generate dummy CI secrets and test local component from this commit
+        run: |
+          cat > examples/secrets.yaml <<'EOF'
+          wifi_ssid: "ci-network"
+          wifi_password: "dummy-wifi-password"
+          api_encryption_key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          fallback_ap_password: "dummy-ap-password"
+          EOF
+
+          python3 - <<'PY'
+          from pathlib import Path
+          old = """      type: git
+                url: https://github.com/lennert1986/avenli-spa
+                ref: main"""
+          new = """      type: local
+                path: ../components"""
+          for path in Path("examples").glob("*.yaml"):
+              content = path.read_text()
+              if old not in content:
+                  raise SystemExit(f"Could not find GitHub component declaration in {path}")
+              path.write_text(content.replace(old, new))
+          PY
+
+      - name: Compile ESPHome firmware
+        run: |
+          docker run --rm \
+            -v "$PWD:/config" \
+            ghcr.io/esphome/esphome:stable \
+            compile "examples/${{ matrix.board }}"
