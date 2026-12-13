@@ -27,9 +27,9 @@ jobs:
           cat > examples/secrets.yaml <<'EOF'
           wifi_ssid: "ci-network"
           wifi_password: "dummy-wifi-password"
-          api_encryption_key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
           fallback_ap_password: "dummy-ap-password"
           EOF
+          printf 'api_encryption_key: "%s"\n' "$(openssl rand -base64 32)" >> examples/secrets.yaml
 
           python3 - <<'PY'
           from pathlib import Path
