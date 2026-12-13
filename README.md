@@ -17,6 +17,14 @@ An ESP32 sits between the original Avenli spa control panel and mainboard. It fo
 
 Not all mainboard status bits or fault codes are known. Status mappings for pump and heating are provisional pending more tests.
 
+## Installation photos and Home Assistant
+
+| ESP32-S3 SuperMini installation | Home Assistant controls |
+| --- | --- |
+| <img src="docs/images/esp32-enclosure.jpg" alt="ESP32-S3 SuperMini and compact enclosure" width="320"> | <img src="docs/images/home-assistant.png" alt="Home Assistant spa controls and sensors" width="320"> |
+
+See the [hardware installation guide](docs/HARDWARE.md#photos) for additional connector and control panel photographs.
+
 ## Wiring (signal lines)
 
 | ESP32 board | Control panel side | Mainboard side |
