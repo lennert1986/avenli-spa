@@ -1,0 +1,120 @@
+  src.buf[head].level = level;
+  src.head = next;
+}
+
+// ---------------------------------------------------------------------------
+// Decoder task (core 0)
+// ---------------------------------------------------------------------------
+void AvenliBusV4::decoder_task_entry_(void *arg) {
+  static_cast<AvenliBusV4 *>(arg)->decoder_task_();
+}
+
+void AvenliBusV4::decoder_task_() {
+  while (true) {
+    drain_(display_, true);
+    drain_(main_, false);
+    manage_mode_();
+    try_start_tx_();
+    vTaskDelay(1);
+  }
+}
+
+bool AvenliBusV4::pop_(Side &s, Edge &e) {
+  const uint16_t tail = s.tail;
+  if (tail == s.head) return false;
+  e.us = s.buf[tail].us;
+  e.level = s.buf[tail].level;
+  s.tail = (tail + 1) & BUF_MASK;
+  return true;
+}
+
+void AvenliBusV4::drain_(Side &s, bool from_display) {
+  Edge e;
+  while (pop_(s, e)) process_edge_(s, e, from_display);
+}
+
+void AvenliBusV4::process_edge_(Side &s, Edge e, bool from_display) {
+  if (e.level != 0) {
+    // Rising edge: e.us is the LOW pulse that just ended (carries the bit).
+    if (!s.header) {
+      s.pending_low_us = e.us;
+      return;
+    }
+    if (e.us < BIT_LOW_MIN || e.us > BIT_LOW_MAX) {
+      if (s.n > 0) s.aborted++;
+      s.header = false;
+      s.n = 0;
+      return;
+    }
+    if (e.us > LOW_THRESHOLD) {
+      if (e.us < s.long_low_min) s.long_low_min = e.us;
+      if (e.us > s.long_low_max) s.long_low_max = e.us;
+    } else {
+      if (e.us < s.short_low_min) s.short_low_min = e.us;
+      if (e.us > s.short_low_max) s.short_low_max = e.us;
+    }
+    s.lows[s.n++] = e.us;
+    if (s.n < 32) return;
+
+    s.header = false;
+    s.n = 0;
+    s.candidates++;
+    s.frame_end_us = now_us32();
+    decode_(s);
+
+    const bool poll = is_poll_(s.packet);
+    const bool ok = checksum_(s.packet);
+    if (ok) s.valid++;
+    else if (!poll) s.bad++;
+
+    uint8_t sent[4];
+    bool patched = false;
+    if (from_display) on_display_frame_(s.packet, ok, sent, patched);
+    else memcpy(sent, s.packet, 4);
+    enqueue_packet_(s.packet, sent, from_display, ok, poll, patched);
+    return;
+  }
+
+  // Falling edge: e.us is the HIGH pulse that just ended.
+  if (e.us >= HEADER_HIGH_MIN && e.us <= HEADER_HIGH_MAX) {
+    if (s.header && s.n > 0) s.aborted++;
+    s.header = true;
+    s.n = 0;
+    s.headers++;
+    s.last_header_low_us = s.pending_low_us;
+    s.last_header_high_us = e.us;
+
+    // Approximate frame start (decoder runs up to ~1-2 ms behind the bus).
+    s.frame_start_us = now_us32() - e.us - s.pending_low_us;
+    Side &other = from_display ? main_ : display_;
+    if (other.frame_end_us != 0) {
+      const uint32_t gap = s.frame_start_us - other.frame_end_us;
+      if (gap < 1000000) {
+        if (from_display) {
+          if (gap < gap_m2d_min_) gap_m2d_min_ = gap;
+          if (gap > gap_m2d_max_) gap_m2d_max_ = gap;
+        } else {
+          if (gap < gap_d2m_min_) gap_d2m_min_ = gap;
+          if (gap > gap_d2m_max_) gap_d2m_max_ = gap;
+        }
+      }
+    }
+    return;
+  }
+
+  if (!s.header || s.n == 0) return;
+  if (e.us < BIT_HIGH_MIN || e.us > BIT_HIGH_MAX) {
+    s.aborted++;
+    s.header = false;
+    s.n = 0;
+    return;
+  }
+  if (e.us < s.high_min) s.high_min = e.us;
+  if (e.us > s.high_max) s.high_max = e.us;
+}
+
+void AvenliBusV4::decode_(Side &s) {
+  memset(s.packet, 0, sizeof(s.packet));
+  for (uint8_t i = 0; i < 32; i++) {
+    s.packet[i / 8] <<= 1;
+    if (s.lows[i] > LOW_THRESHOLD) s.packet[i / 8] |= 1;
