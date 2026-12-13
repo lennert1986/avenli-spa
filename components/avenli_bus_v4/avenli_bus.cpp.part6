@@ -1,0 +1,120 @@
+    toggle_target_[bit] = state;
+    toggle_attempts_[bit] = 0;
+    toggle_last_press_ms_[bit] = millis() - TOGGLE_RETRY_MS;  // press at once
+  }
+  ESP_LOGI(TAG, "HA: %s -> %s", bit_name(bit), state ? "TIL" : "FRA");
+  if (sw != nullptr) sw->publish_state(state);
+  last_switch_sync_ms_ = millis();  // give the mainboard time before re-syncing
+}
+
+void AvenliBusV4::set_setpoint_request(float value) {
+  int v = static_cast<int>(value + 0.5f);
+  if (v > max_setpoint_) v = max_setpoint_;
+  if (v < min_setpoint_) v = min_setpoint_;
+
+  if (!control_requested_) {
+    ESP_LOGW(TAG, "Setpunkt: slå 'HA-styring aktiv' til først");
+    if (setpoint_number_ != nullptr && display_setpoint_ != 0)
+      setpoint_number_->publish_state(display_setpoint_);
+    return;
+  }
+  setpoint_override_ = static_cast<int16_t>(v);
+  ESP_LOGI(TAG, "HA: setpunkt -> %d C", v);
+  if (setpoint_number_ != nullptr) setpoint_number_->publish_state(v);
+}
+
+void AvenliBusV4::handle_toggle_mode_() {
+  if (command_mode_ != COMMAND_MODE_TOGGLE) return;
+  const uint32_t now = millis();
+  for (uint8_t bit = 0; bit < 3; bit++) {
+    if (!toggle_pending_[bit]) continue;
+    if (!control_active_) {
+      if (!control_requested_) toggle_pending_[bit] = false;
+      continue;
+    }
+    if (!have_main_status_) continue;
+    const bool actual = (main_status_ >> bit) & 1U;
+    if (actual == toggle_target_[bit]) {
+      toggle_pending_[bit] = false;
+      ESP_LOGI(TAG, "Toggle %s bekræftet af mainboard", bit_name(bit));
+      continue;
+    }
+    if (now - toggle_last_press_ms_[bit] < TOGGLE_RETRY_MS) continue;
+    if (toggle_attempts_[bit] >= TOGGLE_MAX_ATTEMPTS) {
+      toggle_pending_[bit] = false;
+      ESP_LOGW(TAG, "Toggle %s: mainboard reagerede ikke efter %u forsøg", bit_name(bit),
+               TOGGLE_MAX_ATTEMPTS);
+      continue;
+    }
+    press_frames_[bit] = TOGGLE_PRESS_FRAMES;
+    toggle_attempts_[bit]++;
+    toggle_last_press_ms_[bit] = now;
+    ESP_LOGI(TAG, "Toggle %s: tryk %u", bit_name(bit), toggle_attempts_[bit]);
+  }
+}
+
+void AvenliBusV4::process_packet_(const PacketEvent &event) {
+  const uint8_t *p = event.packet;
+  const bool from_display = event.from_display != 0;
+  const bool ok = event.checksum_ok != 0;
+  const bool poll = event.is_poll != 0;
+
+  if (poll) {
+    if (!from_display) main_polls_++;
+    if (debug_level_ >= 3)
+      ESP_LOGI(TAG, "t=%u %s POLL: FF FF FF FF", static_cast<unsigned>(event.t_ms),
+               from_display ? "DISP" : "MAIN");
+    return;
+  }
+
+  if (!ok) {
+    log_packet_(event, false, nullptr);
+    return;
+  }
+
+  const uint8_t idx = from_display ? 0 : ((p[1] & 0x08) ? 2 : 1);
+  bool changed = !have_last_[idx] || memcmp(last_seen_[idx], p, 4) != 0;
+  if (from_display && memcmp(last_sent_display_, event.sent, 4) != 0) changed = true;
+  uint8_t prev[4];
+  memcpy(prev, last_seen_[idx], 4);
+  const bool had_prev = have_last_[idx];
+  memcpy(last_seen_[idx], p, 4);
+  if (from_display) memcpy(last_sent_display_, event.sent, 4);
+  have_last_[idx] = true;
+
+  if (changed) changes_logged_++;
+  log_packet_(event, changed, had_prev ? prev : nullptr);
+
+  if (from_display && p[2] == 0x55)
+    publish_display_(p);
+  else if (!from_display && p[2] == 0x00)
+    publish_main_(p);
+}
+
+void AvenliBusV4::publish_display_(const uint8_t *p) {
+  uint8_t c;
+  if (p[1] & DISPLAY_FAHRENHEIT_BIT) {
+    if (p[0] < 50 || p[0] > 113) return;
+    c = f_to_c_(p[0]);
+  } else {
+    if (p[0] < 1 || p[0] > 60) return;
+    c = p[0];
+  }
+  const float sp = c;
+  {
+    display_setpoint_ = c;
+    if (setpoint_sensor_ != nullptr &&
+        (!setpoint_sensor_->has_state() || setpoint_sensor_->state != sp))
+      setpoint_sensor_->publish_state(sp);
+    // The slider follows the panel unless HA has an active override.
+    if (setpoint_number_ != nullptr && setpoint_override_ < 0 &&
+        (!setpoint_number_->has_state() || setpoint_number_->state != sp))
+      setpoint_number_->publish_state(sp);
+  }
+}
+
+void AvenliBusV4::publish_main_(const uint8_t *p) {
+  // bit 3 = 1 marks the Fahrenheit telegram. Only the Celsius one is used.
+  if ((p[1] & 0x08) != 0) return;
+
+  const float t = p[0];
