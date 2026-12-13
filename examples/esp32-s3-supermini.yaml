@@ -1,3 +1,9 @@
+# WARNING: Experimental unofficial spa integration. Use at your own risk.
+# Not a safety controller. Never bypass original safety protections.
+# Verify electrical compatibility and follow manufacturer instructions.
+# No warranty; liability limited to the extent permitted by law.
+# Read https://github.com/lennert1986/avenli-spa/blob/main/DISCLAIMER.md
+
 # Board: TENSTAR ROBOT ESP32-S3 SuperMini
 # ESP32-S3 GPIO4 = display, GPIO5 = mainboard, GPIO48 = onboard WS2812B
 
