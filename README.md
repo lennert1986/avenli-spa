@@ -17,6 +17,22 @@ An ESP32 sits between the original Avenli spa control panel and mainboard. It fo
 
 Not all mainboard status bits or fault codes are known. Status mappings for pump and heating are provisional pending more tests.
 
+## Why ESP8266 is not supported
+
+This project targets dual-core ESP32 boards (ESP32-S3 and classic dual-core ESP32). **There will be no ESP8266 version.**
+
+The Avenli protocol is timing-sensitive: individual pulses must be captured, forwarded and decoded with microsecond-level timing while Wi-Fi, ESPHome and Home Assistant communication continue to operate.
+
+- **Core 0:** a dedicated high-priority FreeRTOS decoder task handles bus processing.
+- **Core 1:** the ESPHome application loop handles Home Assistant integration and entity updates.
+- GPIO edge interrupts and ESP32 high-resolution timers support pulse capture, forwarding and telegram transmission.
+
+The ESP8266 has only one CPU core and lacks the ESP32-specific peripherals and software interfaces used by this implementation. Wi-Fi and application processing would compete with timing-sensitive bus operations on the same core. Porting the firmware would require substantial redesign and separate reliability validation, rather than a simple YAML change.
+
+Dual-core operation helps separate workloads but does not guarantee hard real-time behavior; Wi-Fi and system tasks can still introduce latency. Single-core ESP32 variants (such as ESP32-C3 and ESP32-S2) are also outside the supported hardware scope.
+
+For reliable operation and maintainability, development will focus on dual-core ESP32 hardware.
+
 ## Installation photos and Home Assistant
 
 | ESP32-S3 SuperMini installation | Home Assistant controls |
