@@ -4,7 +4,8 @@
 
 An ESP32 sits between the original Avenli spa control panel and mainboard. It forwards the manufacturer's proprietary pulse-based communication and exposes temperature, bubble, filtration and heating controls to Home Assistant through ESPHome.
 
-> **Safety:** This is an unofficial community project, not affiliated with Avenli. Work near water and electrical equipment requires appropriate precautions. The ESP32 is inline with a control signal; loss of power can interrupt communication. An independently designed fail-safe bypass is recommended. Never rely on this integration as a safety controller.
+> [!WARNING]
+> **DISCLAIMER & SAFETY WARNING — USE AT YOUR OWN RISK.** This unofficial experimental project is provided without warranty. It is not a certified safety controller and is not approved by Avenli. Electrical work near water can cause serious injury, fire or property damage. Never bypass original safety protections. ESP32 failure can interrupt communication. Read the [full disclaimer and safety requirements](DISCLAIMER.md) before installation or use. Liability is limited only to the extent permitted by applicable law.
 
 ## What works in the field-tested V1.9.1
 
@@ -100,6 +101,8 @@ Use the full sanitized examples in [`examples/esp32-s3-supermini.yaml`](examples
 Replace example ESPHome `api.encryption.key` and fallback AP passwords. Keep Wi-Fi credentials in local `secrets.yaml`, which must not be tracked. If the example keys were ever deployed, rotate them before publishing.
 
 ## Documentation
+
+- [Disclaimer and safety warning](DISCLAIMER.md)
 
 - [Protocol notes and known bits](docs/PROTOCOL.md)
 - [Hardware, connectors and enclosure](docs/HARDWARE.md)
