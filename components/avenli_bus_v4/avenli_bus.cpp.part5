@@ -1,0 +1,120 @@
+  control_requested_ = false;
+  fallback_reason_ = reason;
+}
+
+// ---------------------------------------------------------------------------
+// Transmitter (display -> mainboard)
+// ---------------------------------------------------------------------------
+void AvenliBusV4::try_start_tx_() {
+  if (!tx_pending_ || tx_active_ || !control_active_) return;
+  const uint32_t now = now_us32();
+  if (now - tx_pending_since_us_ > TX_PENDING_TIMEOUT_US) {
+    tx_pending_ = false;
+    tx_dropped_busy_++;
+    return;
+  }
+  // Mainboard bus must be released and quiet (not in the middle of its own telegram).
+  if (gpio_get_level_fast(main_gpio_) == 0) return;
+  if (now - main_.last_edge_us < IDLE_BEFORE_TX_US) return;
+
+  uint8_t n = 0;
+  tx_lvl_[n] = 0; tx_dur_[n++] = TX_HEADER_LOW;
+  tx_lvl_[n] = 1; tx_dur_[n++] = TX_HEADER_HIGH;
+  for (uint8_t i = 0; i < 32; i++) {
+    const bool one = (tx_pending_packet_[i / 8] >> (7 - (i % 8))) & 1U;
+    tx_lvl_[n] = 0; tx_dur_[n++] = one ? TX_LONG_LOW : TX_SHORT_LOW;
+    tx_lvl_[n] = 1; tx_dur_[n++] = one ? TX_HIGH_AFTER_LONG : TX_HIGH_AFTER_SHORT;
+  }
+  tx_count_ = n;
+  tx_idx_ = 0;
+  tx_pending_ = false;
+  tx_active_ = true;
+  tx_step_();
+}
+
+void AvenliBusV4::tx_timer_cb_(void *arg) { static_cast<AvenliBusV4 *>(arg)->tx_step_(); }
+
+void AvenliBusV4::tx_step_() {
+  const uint8_t i = tx_idx_;
+  if (i >= tx_count_) {
+    gpio_set_level_fast(main_gpio_, 1);
+    tx_sent_++;
+    last_tx_ok_us_ = now_us32();
+    consecutive_collisions_ = 0;
+    tx_active_ = false;
+    return;
+  }
+  const uint8_t lvl = tx_lvl_[i];
+  if (lvl == 0 && gpio_get_level_fast(main_gpio_) == 0) {
+    // Someone else (the mainboard) holds the bus LOW: back off immediately.
+    gpio_set_level_fast(main_gpio_, 1);
+    tx_collisions_++;
+    if (consecutive_collisions_ < 255) consecutive_collisions_++;
+    tx_active_ = false;
+    return;
+  }
+  gpio_set_level_fast(main_gpio_, lvl);
+  tx_idx_ = static_cast<uint8_t>(i + 1);
+  if (esp_timer_start_once(tx_timer_, tx_dur_[i]) != ESP_OK) {
+    gpio_set_level_fast(main_gpio_, 1);
+    tx_collisions_++;
+    if (consecutive_collisions_ < 255) consecutive_collisions_++;
+    tx_active_ = false;
+  }
+}
+
+void AvenliBusV4::enqueue_packet_(const uint8_t *p, const uint8_t *sent, bool from_display,
+                                  bool checksum_ok, bool poll, bool patched) {
+  PacketEvent event{};
+  memcpy(event.packet, p, 4);
+  memcpy(event.sent, sent, 4);
+  event.from_display = from_display ? 1 : 0;
+  event.checksum_ok = checksum_ok ? 1 : 0;
+  event.is_poll = poll ? 1 : 0;
+  event.patched = patched ? 1 : 0;
+  event.t_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000);
+  if (xQueueSend(packet_queue_, &event, 0) != pdTRUE) packet_queue_dropped_++;
+}
+
+bool AvenliBusV4::checksum_(const uint8_t *p) const {
+  return static_cast<uint8_t>(p[0] + p[1] + p[2]) == p[3];
+}
+
+bool AvenliBusV4::is_poll_(const uint8_t *p) const {
+  return p[0] == 0xFF && p[1] == 0xFF && p[2] == 0xFF && p[3] == 0xFF;
+}
+
+// ---------------------------------------------------------------------------
+// Home Assistant side (core 1)
+// ---------------------------------------------------------------------------
+void AvenliBusV4::set_control_state(uint8_t f, bool state) {
+  if (f == FN_CONTROL) {
+    control_requested_ = state;
+    if (!state) {
+      for (uint8_t i = 0; i < 3; i++) toggle_pending_[i] = false;
+    }
+    if (control_switch_ != nullptr) control_switch_->publish_state(state);
+    ESP_LOGI(TAG, "HA-styring %s anmodet", state ? "TIL" : "FRA");
+    return;
+  }
+
+  AvenliControlSwitchV4 *sw = f == FN_PUMP ? pump_switch_ : (f == FN_BUBBLES ? bubbles_switch_ : heater_switch_);
+  const uint8_t bit = function_to_bit(f);
+  const bool actual = have_main_status_ && ((main_status_ >> bit) & 1U);
+
+  if (!control_requested_) {
+    ESP_LOGW(TAG, "%s: slå 'HA-styring aktiv' til først", bit_name(bit));
+    if (sw != nullptr) sw->publish_state(actual);
+    return;
+  }
+
+  if (command_mode_ == COMMAND_MODE_LEVEL) {
+    uint16_t w = override_word_;
+    uint8_t mask = static_cast<uint8_t>(w >> 8);
+    uint8_t val = static_cast<uint8_t>(w & 0xFF);
+    mask |= static_cast<uint8_t>(1U << bit);
+    if (state) val |= static_cast<uint8_t>(1U << bit);
+    else val &= static_cast<uint8_t>(~(1U << bit));
+    override_word_ = static_cast<uint16_t>((mask << 8) | (val & mask));
+  } else {
+    toggle_pending_[bit] = true;
