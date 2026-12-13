@@ -1,0 +1,10 @@
+# ESPHome credentials and build artifacts
+secrets.yaml
+*.local.yaml
+.esphome/
+.pioenvs/
+.piolibdeps/
+__pycache__/
+*.pyc
+.DS_Store
+.vscode/
