@@ -166,19 +166,18 @@ void AvenliBusV4::setup() {
   // Control always starts OFF after boot: pure pass-through.
   if (control_switch_ != nullptr) control_switch_->publish_state(false);
 
-  ESP_LOGI(TAG, "V1.9.2 bridge started: display=GPIO%d main=GPIO%d, control OFF, max setpoint %u C",
+  ESP_LOGI(TAG, "V1.9.3 bridge started: display=GPIO%d main=GPIO%d, control OFF, max setpoint %u C",
            static_cast<int>(display_gpio_), static_cast<int>(main_gpio_), max_setpoint_);
 }
 
 void AvenliBusV4::dump_config() {
-  ESP_LOGCONFIG(TAG, "Avenli bus V4 - bridge V1.9.2 (LOW decoder + HA control, C/F setpoint)");
+  ESP_LOGCONFIG(TAG, "Avenli bus V4 - bridge V1.9.3 (LOW decoder + HA control, C/F setpoint)");
   LOG_PIN("  Display bus: ", display_pin_);
   LOG_PIN("  Mainboard bus: ", main_pin_);
   ESP_LOGCONFIG(TAG, "  Command mode: %s",
                 command_mode_ == COMMAND_MODE_TOGGLE ? "toggle (key press)" : "level (state)");
   ESP_LOGCONFIG(TAG, "  Setpoint range from HA: %u-%u C", min_setpoint_, max_setpoint_);
-  ESP_LOGCONFIG(TAG, "  Protocol variant: %s",
-                protocol_variant_ == ProtocolVariant::ALTERNATE ? "alternate (experimental)" : "legacy");
+  ESP_LOGCONFIG(TAG, "  Protocol variant: %s", protocol_variant_name(configured_protocol_variant_));
   ESP_LOGCONFIG(TAG, "  Debug: %u", debug_level_);
 }
 
@@ -368,6 +367,11 @@ void AvenliBusV4::on_display_frame_(const uint8_t *p, bool ok, uint8_t *sent, bo
   memcpy(sent, p, 4);
   patched = false;
 
+  if (!control_active_ && configured_protocol_variant_ == ProtocolVariant::AUTO &&
+      protocol_variant_ == ProtocolVariant::AUTO) {
+    protocol_variant_ = protocol_detector_.observe(p, ok);
+  }
+
   if (!ok) {
     // Never forward or patch a telegram we could not read.
     if (consecutive_display_bad_ < 255) consecutive_display_bad_++;
@@ -461,6 +465,7 @@ void AvenliBusV4::manage_mode_() {
   if (now - display_.last_edge_us < IDLE_BEFORE_TX_US) return;
 
   if (control_requested_) {
+    if (protocol_variant_ == ProtocolVariant::AUTO) return;  // passive until identified
     bridge_display_to_mainboard_ = false;
     gpio_set_level_fast(main_gpio_, 1);
     last_tx_ok_us_ = now;
@@ -571,6 +576,11 @@ bool AvenliBusV4::is_poll_(const uint8_t *p) const {
 // ---------------------------------------------------------------------------
 void AvenliBusV4::set_control_state(uint8_t f, bool state) {
   if (f == FN_CONTROL) {
+    if (state && protocol_variant_ == ProtocolVariant::AUTO) {
+      ESP_LOGW(TAG, "HA control unavailable: waiting for protocol detection");
+      if (control_switch_ != nullptr) control_switch_->publish_state(false);
+      return;
+    }
     control_requested_ = state;
     if (!state) {
       for (uint8_t i = 0; i < 3; i++) toggle_pending_[i] = false;
@@ -749,6 +759,12 @@ void AvenliBusV4::publish_main_(const uint8_t *p) {
 
 void AvenliBusV4::loop() {
   if (packet_queue_ == nullptr) return;
+
+  if (!protocol_detection_logged_ && protocol_variant_ != ProtocolVariant::AUTO) {
+    protocol_detection_logged_ = true;
+    ESP_LOGI(TAG, "Protocol %s: %s", configured_protocol_variant_ == ProtocolVariant::AUTO ?
+             "detected" : "configured", protocol_variant_name(protocol_variant_));
+  }
 
   PacketEvent event{};
   uint8_t handled = 0;
