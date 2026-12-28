@@ -180,12 +180,12 @@ void AvenliBusV4::setup() {
   // Control always starts OFF after boot: pure pass-through.
   if (control_switch_ != nullptr) control_switch_->publish_state(false);
 
-  ESP_LOGI(TAG, "V1.9.6 bridge started: display=GPIO%d main=GPIO%d, control OFF, max setpoint %u C",
+  ESP_LOGI(TAG, "V1.9.7 bridge started: display=GPIO%d main=GPIO%d, control OFF, max setpoint %u C",
            static_cast<int>(display_gpio_), static_cast<int>(main_gpio_), max_setpoint_);
 }
 
 void AvenliBusV4::dump_config() {
-  ESP_LOGCONFIG(TAG, "Avenli bus V4 - bridge V1.9.6 (LOW decoder + HA control, C/F setpoint)");
+  ESP_LOGCONFIG(TAG, "Avenli bus V4 - bridge V1.9.7 (LOW decoder + HA control, C/F setpoint)");
   LOG_PIN("  Display bus: ", display_pin_);
   LOG_PIN("  Mainboard bus: ", main_pin_);
   ESP_LOGCONFIG(TAG, "  Command mode: %s",
@@ -929,10 +929,12 @@ void AvenliBusV4::publish_mainboard_diagnostics_(uint32_t now) {
 
   auto *s = mainboard_fault_candidate_sensor_;
   if (s == nullptr) return;
-  if (confirmed != nullptr && code == 0x06) {
-    snprintf(value, sizeof(value), "E6 (0x06, confirmed on tested alternate model)");
-  } else if (code == 0x06) {
-    snprintf(value, sizeof(value), "E6? (0x06, unverified on this variant)");
+  if (confirmed != nullptr && code > 0) {
+    snprintf(value, sizeof(value), "%s (0x%02X, verified panel code)",
+             confirmed, static_cast<unsigned>(code));
+  } else if (code >= 1 && code <= 7) {
+    snprintf(value, sizeof(value), "E%u? (0x%02X, unverified on this variant)",
+             static_cast<unsigned>(code), static_cast<unsigned>(code));
   } else if (code == 0) {
     snprintf(value, sizeof(value), "0x00 (no candidate; not a safety signal)");
   } else if (code >= 0) {
