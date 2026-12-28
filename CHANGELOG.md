@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.9.5 — 2026-12-28 (E6 confirmed on alternate unit)
+
+- Physical panel correlation confirms alternate-model byte 2 = 0x06 → E6; 0x00 observed after fault cleared.
+- New optional passive raw and fault-code sensors; unverified values and stale data remain unknown.
+- Document manufacturer-manual codes separately from candidate bytes and other model variants.
+- Separate experimental isolated-display test firmware and offline frame tests; no injection in the production bridge.
+
 ## 1.9.4 — 2026-12-28 (passive mainboard fault research)
 
 - Optional raw mainboard C/F telegram text sensors and an explicitly unverified fault candidate.
