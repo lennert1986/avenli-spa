@@ -1,5 +1,7 @@
 # Experimental connected-panel alarm test
 
+**Result (2026-12-28):** The user reported that the tested panel showed E1 through E7 for raw values 1 through 7. The passive decoder supports those seven labels starting in V1.9.7. Disable this experimental transmitter after testing. This result is not a full timing or reliability validation.
+
 Prefer the [isolated display test](DISPLAY_BENCH.md). This optional prototype
 uses the existing ESP32 bridge; it does not change the mainboard's alarm or
 heating logic. The spa must be idle and supervised, with HA control disabled
