@@ -2,6 +2,7 @@
 
 #include <cstring>
 #include <cstdio>
+#include <cmath>
 #include "soc/gpio_struct.h"
 #include "esphome/core/log.h"
 #include "esphome/core/hal.h"
@@ -167,12 +168,12 @@ void AvenliBusV4::setup() {
   // Control always starts OFF after boot: pure pass-through.
   if (control_switch_ != nullptr) control_switch_->publish_state(false);
 
-  ESP_LOGI(TAG, "V1.9.4 bridge started: display=GPIO%d main=GPIO%d, control OFF, max setpoint %u C",
+  ESP_LOGI(TAG, "V1.9.5 bridge started: display=GPIO%d main=GPIO%d, control OFF, max setpoint %u C",
            static_cast<int>(display_gpio_), static_cast<int>(main_gpio_), max_setpoint_);
 }
 
 void AvenliBusV4::dump_config() {
-  ESP_LOGCONFIG(TAG, "Avenli bus V4 - bridge V1.9.4 (LOW decoder + HA control, C/F setpoint)");
+  ESP_LOGCONFIG(TAG, "Avenli bus V4 - bridge V1.9.5 (LOW decoder + HA control, C/F setpoint)");
   LOG_PIN("  Display bus: ", display_pin_);
   LOG_PIN("  Mainboard bus: ", main_pin_);
   ESP_LOGCONFIG(TAG, "  Command mode: %s",
@@ -737,15 +738,39 @@ void AvenliBusV4::publish_mainboard_diagnostics_(uint32_t now) {
     if (!s->has_state() || s->state != value) s->publish_state(value);
   }
 
-  auto *s = mainboard_fault_candidate_sensor_;
-  if (s == nullptr) return;
   const auto &c = mainboard_diagnostics_.frame(0);
   const auto &f = mainboard_diagnostics_.frame(1);
   const int code = mainboard_diagnostics_.matching_byte2();
-  if (code == 0x06) {
-    snprintf(value, sizeof(value), "E6? (0x06, unverified)");
+  auto *raw = mainboard_fault_raw_sensor_;
+  if (raw != nullptr) {
+    if (code >= 0) {
+      if (!raw->has_state() || raw->state != code) raw->publish_state(code);
+    } else if (!raw->has_state() || !std::isnan(raw->state)) {
+      raw->publish_state(NAN);
+    }
+  }
+
+  auto *fault = mainboard_fault_code_sensor_;
+  const char *confirmed = confirmed_fault_code(protocol_variant_, code);
+  char fault_value[64];
+  if (confirmed != nullptr) {
+    snprintf(fault_value, sizeof(fault_value), "%s", confirmed);
+  } else if (code >= 0) {
+    snprintf(fault_value, sizeof(fault_value), "Unknown (0x%02X)", static_cast<unsigned>(code));
+  } else {
+    snprintf(fault_value, sizeof(fault_value), "Unknown (mainboard data incomplete)");
+  }
+  if (fault != nullptr && (!fault->has_state() || fault->state != fault_value))
+    fault->publish_state(fault_value);
+
+  auto *s = mainboard_fault_candidate_sensor_;
+  if (s == nullptr) return;
+  if (confirmed != nullptr && code == 0x06) {
+    snprintf(value, sizeof(value), "E6 (0x06, confirmed on tested alternate model)");
+  } else if (code == 0x06) {
+    snprintf(value, sizeof(value), "E6? (0x06, unverified on this variant)");
   } else if (code == 0) {
-    snprintf(value, sizeof(value), "0x00 (no candidate; faults not mapped)");
+    snprintf(value, sizeof(value), "0x00 (no candidate; not a safety signal)");
   } else if (code >= 0) {
     snprintf(value, sizeof(value), "0x%02X (unmapped)", static_cast<unsigned>(code));
   } else if (c.valid && f.valid) {
