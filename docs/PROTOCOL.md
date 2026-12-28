@@ -1,4 +1,4 @@
-# Protocol research notes · V1.9.1–V1.9.7
+# Protocol research notes · V1.9.1–V1.9.8
 
 This document describes observed signal behavior, not an official Avenli protocol specification.
 
@@ -70,6 +70,6 @@ The original and alternate hardware must be tested with HA control disabled firs
 
 Auto mode requires three consecutive checksum-valid original panel frames with plausible setpoints and a matching byte 2 (0x55 legacy, 0x00 alternate). Unrecognized frames or bad checksums reset the candidate streak. Once detected, the selection is locked until restart; HA control is refused before detection. Manual `legacy` and `alternate` remain available. Mainboard traffic is not used to select the profile. Alternate C/F observation: `68 10 00 78` (104 F = 40 C), `26 00 00 26` (38 C). Bit 4 in panel byte 1 matches legacy. This does not establish all function mappings or safety certification.
 
-## Fault code observations (V1.9.7)
+## Fault code observations (V1.9.8)
 
-See [fault-code evidence](ERROR_CODES.md) for the observed E6 correlation, user-verified E1–E7 display labels, and documented manufacturer error descriptions. The production bridge never modifies mainboard fault bytes. The isolated [display bench](DISPLAY_BENCH.md) is a separate test firmware, not a feature of the bridge.
+See [fault-code evidence](ERROR_CODES.md) for the observed E6 correlation, user-verified E1–E7 display labels, and documented manufacturer error descriptions. The production bridge never modifies or synthesizes mainboard fault bytes. Temporary test transmitters were removed after the display mapping was verified.
