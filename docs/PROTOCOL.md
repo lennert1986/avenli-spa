@@ -1,4 +1,4 @@
-# Protocol research notes · V1.9.1–V1.9.5
+# Protocol research notes · V1.9.1–V1.9.7
 
 This document describes observed signal behavior, not an official Avenli protocol specification.
 
@@ -39,7 +39,7 @@ Examples: `0B B1 00 BC` (11°C frame) and `33 B9 00 EC` (51°F frame).
 | Byte 1 bit 3 | 1=°F, 0=°C frame | Confirmed from paired 11/51 and 25/77 observations |
 | Byte 1 bits 4, 5, 7 | Seen active together with bubbles | Meaning unknown |
 | Byte 1 bit 6 | Not seen active | Unknown |
-| Byte 2 | 0x00 in normal captures, 0x06 when panel showed E6 on tested alternate model | E6 confirmed on that unit; other mappings unverified |
+| Byte 2 | 0x00 in normal captures; 0x01–0x07 display E1–E7 on tested alternate model | Real E6 captured; E1–E7 display labels user-verified; other variants unknown |
 | Byte 3 | Additive checksum | Confirmed |
 
 ## Data integrity and safety
@@ -70,6 +70,6 @@ The original and alternate hardware must be tested with HA control disabled firs
 
 Auto mode requires three consecutive checksum-valid original panel frames with plausible setpoints and a matching byte 2 (0x55 legacy, 0x00 alternate). Unrecognized frames or bad checksums reset the candidate streak. Once detected, the selection is locked until restart; HA control is refused before detection. Manual `legacy` and `alternate` remain available. Mainboard traffic is not used to select the profile. Alternate C/F observation: `68 10 00 78` (104 F = 40 C), `26 00 00 26` (38 C). Bit 4 in panel byte 1 matches legacy. This does not establish all function mappings or safety certification.
 
-## Fault code observations (V1.9.5)
+## Fault code observations (V1.9.7)
 
-See [fault-code evidence](ERROR_CODES.md) for the observed E6 correlation, documented manufacturer error descriptions and unverified candidate mappings. The production bridge never modifies mainboard fault bytes. The isolated [display bench](DISPLAY_BENCH.md) is a separate test firmware, not a feature of the bridge.
+See [fault-code evidence](ERROR_CODES.md) for the observed E6 correlation, user-verified E1–E7 display labels, and documented manufacturer error descriptions. The production bridge never modifies mainboard fault bytes. The isolated [display bench](DISPLAY_BENCH.md) is a separate test firmware, not a feature of the bridge.
