@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.9.11-RMT — 2026-12-28 (experimental hardware TX branch)
+
+- Replace chained per-pulse software timer callbacks with an ESP-IDF RMT hardware transaction containing all 33 symbols. The open-drain pin is inverted so hardware idle/EOT zero releases the bus.
+- Monitor actual GPIO readback for expected edges and widths; refuse to count a mismatching waveform as a completed send. Detach RMT before fallback; a TX fault disables this experimental sender until restart.
+- Preserve original GPIO pass-through outside finite TX transactions. Failure to allocate or initialize RMT leaves HA control unavailable, not the native bridge.
+- Add host waveform/readback tests. Compilation does not verify physical pad routing, clock stability, or collisions; test on an isolated bench before connected use. Main remains V1.9.10 until validation.
+
 ## 1.9.10 — 2026-12-28 (TX watchdog lock contention)
 
 - Fix a V1.9.9 race: normal decoder watchdog polls no longer take the TX guard; atomic timestamp snapshots gate recovery, with a second check under ownership.

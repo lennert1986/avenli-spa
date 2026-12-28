@@ -3,6 +3,9 @@
 #include <cstdint>
 #include <atomic>
 #include "bus_timing.h"
+#include "rmt_waveform.h"
+#include "driver/rmt_tx.h"
+#include "driver/rmt_encoder.h"
 #include "protocol.h"
 #include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
@@ -207,28 +210,31 @@ class AvenliBusV4 : public Component {
   uint8_t consecutive_display_bad_{0};
 
   // ---- transmitter (display -> mainboard, store-and-forward) ----
-  static constexpr uint8_t TX_MAX_STEPS = 70;
-  esp_timer_handle_t tx_timer_{nullptr};
-  uint16_t tx_dur_[TX_MAX_STEPS]{};
-  uint8_t tx_lvl_[TX_MAX_STEPS]{};
-  uint8_t tx_count_{0};
-  volatile uint8_t tx_idx_{0};
-  volatile bool tx_active_{false};
+  rmt_channel_handle_t tx_rmt_{nullptr};
+  rmt_encoder_handle_t tx_encoder_{nullptr};
+  std::atomic<bool> tx_rmt_ready_{false};
+  uint32_t tx_rmt_signal_{0};
+  TxWireSymbol tx_wire_[RMT_FRAME_SYMBOLS]{};
+  rmt_symbol_word_t tx_symbols_[RMT_FRAME_SYMBOLS]{};
+  struct TxReadbackEdge { uint32_t t_us; uint8_t level; };
+  // ISR is the only writer during an active transfer. Publish each captured
+  // edge after writing it. Decoder only reads published entries.
+  volatile TxReadbackEdge tx_readback_[RMT_FRAME_EDGES]{};
+  std::atomic<uint32_t> tx_readback_count_{0};
+  std::atomic<bool> tx_readback_overflow_{false};
+  uint8_t tx_checked_edges_{0};
+  uint32_t tx_readback_last_us_{0};
+  uint32_t tx_started_us_{0};
+  uint32_t tx_duration_us_{0};
+  std::atomic<bool> tx_active_{false};
   volatile bool tx_pending_{false};
-  std::atomic_flag tx_guard_ = ATOMIC_FLAG_INIT; // nonblocking task/callback ownership
-  TxProgress tx_progress_{};
-  uint32_t tx_expected_us_{0};
-  volatile uint32_t tx_timing_errors_{0};
-  volatile uint32_t tx_timeouts_{0};
-  volatile uint32_t tx_callback_busy_{0};
-  // Written under tx_guard_, consumed by diagnostics after fault publication.
-  enum TxFailure : uint8_t { TX_NONE, TX_CALLBACK_EARLY, TX_CALLBACK_LATE, TX_ARM_FAILED, TX_DEADLINE };
+  enum TxFailure : uint8_t { TX_NONE, TX_RMT_START, TX_RMT_WAIT, TX_READBACK, TX_DEADLINE };
   volatile TxFailure tx_last_failure_{TX_NONE};
-  volatile int32_t tx_last_error_us_{0};
+  volatile uint32_t tx_last_error_us_{0};
   volatile int32_t tx_last_arm_error_{0};
   volatile uint8_t tx_last_failed_step_{0};
-  volatile uint32_t tx_max_late_us_{0};
-  volatile uint32_t tx_max_early_us_{0};
+  volatile uint32_t tx_timing_errors_{0};
+  volatile uint32_t tx_timeouts_{0};
   std::atomic<bool> tx_fault_pending_{false};
   uint32_t fallback_requested_us_{0};
   bool fallback_pending_{false};
@@ -311,7 +317,10 @@ class AvenliBusV4 : public Component {
   void process_edge_(Side &s, Edge e, bool from_display);
   void rx_abort_(Side &s, bool from_display);
   void expire_feedback_(uint32_t now_ms);
-  void recover_tx_timeout_();
+  void poll_tx_();
+  bool setup_rmt_();
+  void disconnect_rmt_();
+  void fail_tx_(TxFailure reason, uint32_t pulse_us = 0, int32_t driver_error = 0);
   void on_display_frame_(const uint8_t *p, bool ok, uint8_t *sent, bool &patched);
   void build_patched_(const uint8_t *in, uint8_t *out);
   void enqueue_packet_(const uint8_t *p, const uint8_t *sent, bool from_display,
@@ -319,11 +328,6 @@ class AvenliBusV4 : public Component {
   void manage_mode_();
   void try_start_tx_();
   void enter_fallback_(uint8_t reason);
-
-  static void tx_timer_cb_(void *arg);
-  void tx_step_locked_(bool timer_callback);
-  void abort_tx_locked_(bool timing_error);
-  void record_tx_failure_locked_(TxFailure reason, int32_t error_us, int32_t arm_error = 0);
 
   bool checksum_(const uint8_t *p) const;
   bool is_poll_(const uint8_t *p) const;

@@ -83,3 +83,7 @@ The store-and-forward software TX timer detects early/late callbacks (−20/+150
 ## V1.9.10 watchdog synchronization
 
 The decoder watchdog now checks atomic timestamps before acquiring the transmitter guard and rechecks under ownership. Ordinary polls must not compete with the higher-priority one-shot timer callback. Diagnostic `TXFAULT` distinguishes early/late callbacks, timer-arm failures and watchdog deadlines; the existing timing bounds are unchanged.
+
+## V1.9.11-RMT experimental transmitter
+
+A frame is encoded as 33 hardware RMT low/high symbol pairs (header plus 32 bits), at 1 MHz. The RMT route is inverted: peripheral zero at idle and end of transaction releases the physical open-drain line. Original GPIO forwarding remains selected outside each TX. During TX the original GPIO interrupt captures physical readback, independently checking alternating edges and the known pulse widths. Unexpected/missing edges, driver failures or deadlines detach the peripheral and disable further TX until restart. A complete waveform is not a mainboard acknowledgement.

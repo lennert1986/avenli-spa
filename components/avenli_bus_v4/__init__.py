@@ -130,6 +130,10 @@ CONFIG_SCHEMA = cv.All(
 
 
 async def to_code(config):
+    from esphome.components import esp32
+    if hasattr(esp32, "include_builtin_idf_component"):
+        esp32.include_builtin_idf_component("esp_driver_rmt")
+
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
     cg.add(var.set_display_bus_pin(await cg.gpio_pin_expression(config[CONF_DISPLAY_BUS_PIN])))

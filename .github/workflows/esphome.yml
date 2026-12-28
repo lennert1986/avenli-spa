@@ -42,7 +42,7 @@ jobs:
           from pathlib import Path
           old = """      type: git
                 url: https://github.com/lennert1986/avenli-spa
-                ref: main"""
+                ref: v1.9.11-rmt"""
           new = """      type: local
                 path: ../components"""
           for path in Path("examples").glob("*.yaml"):

@@ -5,6 +5,9 @@
 #include <cmath>
 #include "soc/gpio_struct.h"
 #include "esp_system.h"
+#include "esp_rom_gpio.h"
+#include "soc/gpio_sig_map.h"
+#include "soc/soc_caps.h"
 #include "esphome/core/log.h"
 #include "esphome/core/hal.h"
 
@@ -19,14 +22,6 @@ static const char *const TAG = "avenli_bus_v4";
 // Receiver timing and deadlines are shared with the host-tested decoder.
 
 static constexpr uint32_t MIRROR_SUPPRESS_US = 50;
-
-// Transmit timing towards the mainboard, copied from the measured display.
-static constexpr uint16_t TX_HEADER_LOW = 2883;
-static constexpr uint16_t TX_HEADER_HIGH = 6025;
-static constexpr uint16_t TX_SHORT_LOW = 440;
-static constexpr uint16_t TX_LONG_LOW = 1320;
-static constexpr uint16_t TX_HIGH_AFTER_SHORT = 503;
-static constexpr uint16_t TX_HIGH_AFTER_LONG = 375;
 
 // Bus must have been quiet this long before we start sending (header HIGH is ~6 ms).
 static constexpr uint32_t IDLE_BEFORE_TX_US = 8000;
@@ -144,16 +139,9 @@ void AvenliBusV4::setup() {
   main_.last_edge_us = now;
   last_tx_ok_us_ = now;
 
-  esp_timer_create_args_t targs{};
-  targs.callback = &AvenliBusV4::tx_timer_cb_;
-  targs.arg = this;
-  targs.dispatch_method = ESP_TIMER_TASK;
-  targs.name = "avenli_tx";
-  if (esp_timer_create(&targs, &tx_timer_) != ESP_OK) {
-    ESP_LOGE(TAG, "Could not create TX timer");
-    mark_failed();
-    return;
-  }
+  // RMT failure must not disable the original bridge.
+  if (!setup_rmt_())
+    ESP_LOGW(TAG, "RMT unavailable; original panel pass-through only");
 
   packet_queue_ = xQueueCreate(32, sizeof(PacketEvent));
   if (packet_queue_ == nullptr) {
@@ -177,19 +165,19 @@ void AvenliBusV4::setup() {
   // Control always starts OFF after boot: pure pass-through.
   if (control_switch_ != nullptr) control_switch_->publish_state(false);
 
-  ESP_LOGI(TAG, "V1.9.10 bridge started: display=GPIO%d main=GPIO%d, control OFF, max setpoint %u C",
+  ESP_LOGI(TAG, "V1.9.11-RMT bridge started: display=GPIO%d main=GPIO%d, control OFF, max setpoint %u C",
            static_cast<int>(display_gpio_), static_cast<int>(main_gpio_), max_setpoint_);
 }
 
 void AvenliBusV4::dump_config() {
-  ESP_LOGCONFIG(TAG, "Avenli bus V4 - bridge V1.9.10 (LOW decoder + HA control, C/F setpoint)");
+  ESP_LOGCONFIG(TAG, "Avenli bus V4 - bridge V1.9.11-RMT (LOW decoder + HA control, C/F setpoint)");
   LOG_PIN("  Display bus: ", display_pin_);
   LOG_PIN("  Mainboard bus: ", main_pin_);
   ESP_LOGCONFIG(TAG, "  Command mode: %s",
                 command_mode_ == COMMAND_MODE_TOGGLE ? "toggle (key press)" : "level (state)");
   ESP_LOGCONFIG(TAG, "  Setpoint range from HA: %u-%u C", min_setpoint_, max_setpoint_);
   ESP_LOGCONFIG(TAG, "  Protocol variant: %s", protocol_variant_name(configured_protocol_variant_));
-  ESP_LOGCONFIG(TAG, "  Debug: %u", debug_level_);
+  ESP_LOGCONFIG(TAG, "  Debug: %u; transmitter: RMT, ready=%s", debug_level_, tx_rmt_ready_.load() ? "yes" : "no");
 }
 
 // ---------------------------------------------------------------------------
@@ -209,11 +197,19 @@ void AvenliBusV4::edge_isr_(Side &src, Side &dst, gpio_num_t src_gpio,
                             gpio_num_t dst_gpio, bool from_display) {
   const uint32_t now = now_us32();
 
-  // While we transmit to the mainboard, our own edges appear on the main GPIO.
-  // Never mirror or decode them.
-  if (!from_display && tx_active_) {
+  // During RMT TX the physical pin is still an input. Record actual
+  // transitions, but do not mirror our own transmission to the panel.
+  if (!from_display && tx_active_.load(std::memory_order_acquire)) {
     src.last_edge_us = now;
     main_edges_ignored_++;
+    const uint32_t i = tx_readback_count_.load(std::memory_order_relaxed);
+    if (i < RMT_FRAME_EDGES) {
+      tx_readback_[i].t_us = now;
+      tx_readback_[i].level = gpio_get_level_fast(src_gpio);
+      tx_readback_count_.store(i + 1, std::memory_order_release);
+    } else {
+      tx_readback_overflow_.store(true, std::memory_order_release);
+    }
     return;
   }
 
@@ -279,7 +275,7 @@ void AvenliBusV4::decoder_task_() {
   while (true) {
     drain_(display_, true);
     drain_(main_, false);
-    recover_tx_timeout_();
+    poll_tx_();
     manage_mode_();
     try_start_tx_();
     vTaskDelay(1);
@@ -515,6 +511,10 @@ void AvenliBusV4::manage_mode_() {
   const bool display_idle = gpio_get_level_fast(display_gpio_) != 0 &&
       elapsed_at_least(now, display_.last_edge_us, IDLE_BEFORE_TX_US);
   if (control_requested_) {
+    if (!tx_rmt_ready_.load()) {
+      enter_fallback_(8);
+      return;
+    }
     if (!display_fresh || !main_fresh || protocol_variant_ == ProtocolVariant::AUTO) {
       enter_fallback_(!display_fresh ? 5 : 6);
       return;
@@ -553,8 +553,62 @@ void AvenliBusV4::enter_fallback_(uint8_t reason) {
 // ---------------------------------------------------------------------------
 // Transmitter (display -> mainboard)
 // ---------------------------------------------------------------------------
+// Keep the GPIO matrix on its original software output except while a
+// finite RMT transaction is in progress. Setting the output latch high before
+// routing it restores open-drain release even if the RMT hardware is stuck.
+void AvenliBusV4::disconnect_rmt_() {
+  gpio_set_level_fast(main_gpio_, 1);
+  esp_rom_gpio_connect_out_signal(main_gpio_, SIG_GPIO_OUT_IDX, false, false);
+}
+
+bool AvenliBusV4::setup_rmt_() {
+  static_assert(SOC_RMT_MEM_WORDS_PER_CHANNEL >= RMT_FRAME_SYMBOLS + 1,
+                "Entire telegram and EOF must fit in one hardware RMT block");
+  rmt_tx_channel_config_t cfg{};
+  cfg.gpio_num = main_gpio_;
+  cfg.clk_src = RMT_CLK_SRC_DEFAULT;
+  cfg.resolution_hz = 1000000;
+  cfg.mem_block_symbols = SOC_RMT_MEM_WORDS_PER_CHANNEL;
+  cfg.trans_queue_depth = 1;
+  // RMT default initial level is zero. Invert so zero means released HIGH.
+  cfg.flags.invert_out = true;
+  cfg.flags.io_loop_back = true;
+  cfg.flags.io_od_mode = true;
+  const esp_err_t channel_result = rmt_new_tx_channel(&cfg, &tx_rmt_);
+  gpio_io_config_t io{};
+  const esp_err_t io_result = channel_result == ESP_OK ? gpio_get_io_config(main_gpio_, &io) : channel_result;
+  // The RMT driver connected its signal while creating the channel.
+  // Immediately restore the normal GPIO bridge before starting interrupts.
+  disconnect_rmt_();
+  gpio_set_direction(main_gpio_, GPIO_MODE_INPUT_OUTPUT_OD);
+  gpio_set_pull_mode(main_gpio_, GPIO_FLOATING);
+  if (channel_result != ESP_OK || io_result != ESP_OK ||
+      io.sig_out == SIG_GPIO_OUT_IDX || !io.od || !io.ie) {
+    ESP_LOGW(TAG, "RMT setup failed: channel=%d io=%d signal=%u od=%u ie=%u",
+             static_cast<int>(channel_result), static_cast<int>(io_result),
+             static_cast<unsigned>(io.sig_out), static_cast<unsigned>(io.od),
+             static_cast<unsigned>(io.ie));
+    return false;
+  }
+  tx_rmt_signal_ = io.sig_out;
+  rmt_copy_encoder_config_t encoder_config{};
+  const esp_err_t encoder_result = rmt_new_copy_encoder(&encoder_config, &tx_encoder_);
+  if (encoder_result != ESP_OK) {
+    ESP_LOGW(TAG, "RMT encoder setup failed: %d", static_cast<int>(encoder_result));
+    return false;
+  }
+  const esp_err_t enable_result = rmt_enable(tx_rmt_);
+  if (enable_result != ESP_OK) {
+    ESP_LOGW(TAG, "RMT enable failed: %d", static_cast<int>(enable_result));
+    return false;
+  }
+  tx_rmt_ready_.store(true);
+  return true;
+}
+
 void AvenliBusV4::try_start_tx_() {
-  if (!tx_pending_ || tx_active_ || !control_active_ || !control_requested_) return;
+  if (!tx_rmt_ready_.load() || !tx_pending_ || tx_active_ ||
+      !control_active_ || !control_requested_) return;
   const uint32_t now = now_us32();
   if (elapsed_at_least(now, tx_pending_since_us_, TX_PENDING_TIMEOUT_US)) {
     tx_pending_ = false;
@@ -563,112 +617,102 @@ void AvenliBusV4::try_start_tx_() {
   }
   if (gpio_get_level_fast(main_gpio_) == 0 ||
       !elapsed_at_least(now, main_.last_edge_us, IDLE_BEFORE_TX_US)) return;
-  if (tx_guard_.test_and_set(std::memory_order_acquire)) return;
-  if (tx_active_ || !control_requested_) {
-    tx_guard_.clear(std::memory_order_release);
+
+  // Prepare all 33 symbols before taking ownership of the wire.
+  tx_duration_us_ = build_tx_waveform(tx_pending_packet_, tx_wire_);
+  for (uint8_t i = 0; i < RMT_FRAME_SYMBOLS; ++i) {
+    tx_symbols_[i].duration0 = tx_wire_[i].low_us;
+    tx_symbols_[i].level0 = 1; // inverted -> physical LOW
+    tx_symbols_[i].duration1 = tx_wire_[i].high_us;
+    tx_symbols_[i].level1 = 0; // inverted -> physical HIGH (released)
+  }
+  tx_pending_ = false;
+  tx_checked_edges_ = 0;
+  tx_readback_count_.store(0, std::memory_order_relaxed);
+  tx_readback_overflow_.store(false, std::memory_order_relaxed);
+  tx_started_us_ = tx_readback_last_us_ = now_us32();
+  tx_active_.store(true, std::memory_order_release);
+  esp_rom_gpio_connect_out_signal(main_gpio_, tx_rmt_signal_, true, false);
+  if (gpio_get_level_fast(main_gpio_) == 0) {
+    fail_tx_(TX_READBACK);
+    return;
+  }
+  rmt_transmit_config_t cfg{};
+  cfg.loop_count = 0; // finite, exactly one telegram
+  cfg.flags.eot_level = 0; // inverted -> release open drain
+  cfg.flags.queue_nonblocking = true;
+  const esp_err_t result = rmt_transmit(tx_rmt_, tx_encoder_, tx_symbols_, sizeof(tx_symbols_), &cfg);
+  if (result != ESP_OK) fail_tx_(TX_RMT_START, 0, static_cast<int32_t>(result));
+}
+
+void AvenliBusV4::fail_tx_(TxFailure reason, uint32_t pulse_us, int32_t driver_error) {
+  // Detach first; never wait for the peripheral or disable it with the bus
+  // connected. A finite transaction may complete on the disconnected output.
+  // Do not reuse the RMT channel after any fault until the ESP32 is restarted.
+  disconnect_rmt_();
+  tx_active_.store(false, std::memory_order_release);
+  tx_rmt_ready_.store(false);
+  tx_last_failure_ = reason;
+  tx_last_error_us_ = pulse_us;
+  tx_last_arm_error_ = driver_error;
+  tx_last_failed_step_ = tx_checked_edges_;
+  if (reason == TX_READBACK) tx_collisions_++;
+  if (reason == TX_DEADLINE) tx_timeouts_++;
+  tx_timing_errors_++;
+  tx_fault_pending_.store(true);
+}
+
+void AvenliBusV4::poll_tx_() {
+  if (!tx_active_.load()) return;
+  if (tx_readback_overflow_.load(std::memory_order_acquire)) {
+    fail_tx_(TX_READBACK);
     return;
   }
 
-  uint8_t n = 0;
-  tx_lvl_[n] = 0; tx_dur_[n++] = TX_HEADER_LOW;
-  tx_lvl_[n] = 1; tx_dur_[n++] = TX_HEADER_HIGH;
-  for (uint8_t i = 0; i < 32; i++) {
-    const bool one = (tx_pending_packet_[i / 8] >> (7 - (i % 8))) & 1U;
-    tx_lvl_[n] = 0; tx_dur_[n++] = one ? TX_LONG_LOW : TX_SHORT_LOW;
-    tx_lvl_[n] = 1; tx_dur_[n++] = one ? TX_HIGH_AFTER_LONG : TX_HIGH_AFTER_SHORT;
-  }
-  tx_count_ = n;
-  tx_idx_ = 0;
-  tx_pending_ = false;
-  tx_progress_.begin(now_us32());
-  tx_active_ = true;
-  tx_step_locked_(false);
-  tx_guard_.clear(std::memory_order_release);
-}
-
-void AvenliBusV4::tx_timer_cb_(void *arg) {
-  auto *self = static_cast<AvenliBusV4 *>(arg);
-  if (self->tx_guard_.test_and_set(std::memory_order_acquire)) {
-    self->tx_callback_busy_++;
-    return;  // watchdog recovers even if a callback never advances the TX
-  }
-  if (self->tx_active_) self->tx_step_locked_(true);
-  self->tx_guard_.clear(std::memory_order_release);
-}
-
-void AvenliBusV4::record_tx_failure_locked_(TxFailure reason, int32_t error_us, int32_t arm_error) {
-  tx_last_failure_ = reason;
-  tx_last_error_us_ = error_us;
-  tx_last_arm_error_ = arm_error;
-  tx_last_failed_step_ = tx_idx_;
-}
-
-void AvenliBusV4::abort_tx_locked_(bool timing_error) {
-  gpio_set_level_fast(main_gpio_, 1);
-  if (timing_error) {
-    tx_timing_errors_++;
-    tx_fault_pending_.store(true);
-  } else {
-    tx_collisions_++;
-    if (consecutive_collisions_ < 255) consecutive_collisions_++;
-  }
-  tx_active_ = false;
-}
-
-void AvenliBusV4::tx_step_locked_(bool timer_callback) {
-  const uint32_t now = now_us32();
-  if (timer_callback) {
-    const int32_t error = static_cast<int32_t>(now - tx_expected_us_);
-    if (error > 0 && static_cast<uint32_t>(error) > tx_max_late_us_)
-      tx_max_late_us_ = static_cast<uint32_t>(error);
-    if (error < 0 && static_cast<uint32_t>(-static_cast<int64_t>(error)) > tx_max_early_us_)
-      tx_max_early_us_ = static_cast<uint32_t>(-static_cast<int64_t>(error));
-    if (!tx_timing_valid(now, tx_expected_us_)) {
-      record_tx_failure_locked_(error < 0 ? TX_CALLBACK_EARLY : TX_CALLBACK_LATE, error);
-      abort_tx_locked_(true);
+  // Verify the actual GPIO echo; a missing, unexpected or stretched pulse
+  // may be a bus collision or missed capture, so never report it as sent.
+  const uint32_t captured = tx_readback_count_.load(std::memory_order_acquire);
+  while (tx_checked_edges_ < captured) {
+    const uint32_t time = tx_readback_[tx_checked_edges_].t_us;
+    const uint8_t level = tx_readback_[tx_checked_edges_].level;
+    const uint32_t pulse = time - tx_readback_last_us_;
+    if (!tx_readback_edge_valid(tx_wire_, tx_checked_edges_, level, pulse)) {
+      fail_tx_(TX_READBACK, pulse);
       return;
     }
+    tx_readback_last_us_ = time;
+    tx_checked_edges_++;
   }
-  const uint8_t i = tx_idx_;
-  if (i >= tx_count_) {
-    gpio_set_level_fast(main_gpio_, 1);
-    tx_sent_++;  // local completion, not a mainboard acknowledgement
-    last_tx_ok_us_ = now;
-    consecutive_collisions_ = 0;
-    tx_active_ = false;
-    return;
-  }
-  const uint8_t lvl = tx_lvl_[i];
-  if (lvl == 0 && gpio_get_level_fast(main_gpio_) == 0) {
-    abort_tx_locked_(false);
-    return;
-  }
-  gpio_set_level_fast(main_gpio_, lvl);
-  const uint32_t progress = now_us32();
-  tx_expected_us_ = progress + tx_dur_[i];
-  tx_progress_.advance(progress);
-  tx_idx_ = static_cast<uint8_t>(i + 1);
-  const esp_err_t arm_result = esp_timer_start_once(tx_timer_, tx_dur_[i]);
-  if (arm_result != ESP_OK) {
-    record_tx_failure_locked_(TX_ARM_FAILED, 0, static_cast<int32_t>(arm_result));
-    abort_tx_locked_(true);
-  }
-}
-
-void AvenliBusV4::recover_tx_timeout_() {
-  // Do not touch the guard unless an atomic timestamp snapshot indicates
-  // a genuine deadline violation. Healthy callbacks must never be blocked by
-  // the lower-priority watchdog poll.
-  if (!tx_active_ || !tx_progress_.try_lock_expired(now_us32(), tx_guard_)) return;
   const uint32_t now = now_us32();
-  // Callback progress may have changed since the unlocked snapshot.
-  if (tx_active_ && tx_progress_.due(now)) {
-    record_tx_failure_locked_(TX_DEADLINE, static_cast<int32_t>(now - tx_expected_us_));
-    esp_timer_stop(tx_timer_);  // a late callback can only proceed under tx_guard_
-    tx_timeouts_++;
-    abort_tx_locked_(true);
+  if (elapsed_at_least(now, tx_started_us_, TX_FRAME_TIMEOUT_US)) {
+    fail_tx_(TX_DEADLINE, now - tx_started_us_);
+    return;
   }
-  tx_guard_.clear(std::memory_order_release);
+  if (tx_checked_edges_ < RMT_FRAME_EDGES &&
+      elapsed_at_least(now, tx_readback_last_us_, TX_STEP_TIMEOUT_US)) {
+    fail_tx_(TX_DEADLINE, now - tx_readback_last_us_);
+    return;
+  }
+  // The driver need not be polled while the waveform is being transmitted.
+  if (!elapsed_at_least(now, tx_started_us_, tx_duration_us_)) return;
+  const esp_err_t result = rmt_tx_wait_all_done(tx_rmt_, 0);
+  if (result == ESP_ERR_TIMEOUT) return;
+  if (result != ESP_OK) {
+    fail_tx_(TX_RMT_WAIT, 0, static_cast<int32_t>(result));
+    return;
+  }
+  // A completion from the RMT peripheral is not proof of correct wire output.
+  // Require all physical edges and a released bus before counting completion.
+  if (tx_checked_edges_ != RMT_FRAME_EDGES || gpio_get_level_fast(main_gpio_) == 0 ||
+      tx_readback_overflow_.load(std::memory_order_acquire)) {
+    fail_tx_(TX_READBACK);
+    return;
+  }
+  disconnect_rmt_();
+  tx_active_.store(false, std::memory_order_release);
+  tx_sent_++;
+  last_tx_ok_us_ = now;
+  consecutive_collisions_ = 0;
 }
 
 void AvenliBusV4::enqueue_packet_(const uint8_t *p, const uint8_t *sent, bool from_display,
@@ -700,6 +744,11 @@ bool AvenliBusV4::is_poll_(const uint8_t *p) const {
 void AvenliBusV4::set_control_state(uint8_t f, bool state) {
   if (f == FN_CONTROL) {
     expire_feedback_(static_cast<uint32_t>(esp_timer_get_time() / 1000));
+    if (state && !tx_rmt_ready_.load()) {
+      ESP_LOGW(TAG, "HA control unavailable: RMT not ready (pass-through retained)");
+      if (control_switch_ != nullptr) control_switch_->publish_state(false);
+      return;
+    }
     if (state && (protocol_variant_ == ProtocolVariant::AUTO ||
                   !have_main_status_ || !have_panel_setpoint_)) {
       ESP_LOGW(TAG, "HA control unavailable: waiting for fresh panel and mainboard data");
@@ -1019,18 +1068,18 @@ void AvenliBusV4::loop() {
                       : reason == 4 ? "tabte bus-edges / overbelastning"
                       : reason == 5 ? "ingen friske displaytelegrammer"
                       : reason == 6 ? "ingen frisk mainboard-feedback"
-                                    : "TX timingfejl eller timeout";
+                      : reason == 7 ? "RMT TX timingfejl eller timeout"
+                                    : "RMT transmitter ikke klar";
     ESP_LOGW(TAG, "FALLBACK til ren gennemkobling: %s", txt);
     if (reason == 7) {
       const auto failure = tx_last_failure_;
-      const char *failure_name = failure == TX_CALLBACK_EARLY ? "early_callback" :
-          failure == TX_CALLBACK_LATE ? "late_callback" :
-          failure == TX_ARM_FAILED ? "timer_arm_failed" :
+      const char *failure_name = failure == TX_RMT_START ? "rmt_start" :
+          failure == TX_RMT_WAIT ? "rmt_wait" :
+          failure == TX_READBACK ? "readback_mismatch" :
           failure == TX_DEADLINE ? "watchdog_deadline" : "unknown";
-      ESP_LOGW(TAG, "TXFAULT reason=%s step=%u offset=%d us arm_error=%d cb_busy=%u",
+      ESP_LOGW(TAG, "TXFAULT reason=%s edge=%u pulse_or_elapsed=%u us driver_error=%d; RMT disabled until restart",
                failure_name, static_cast<unsigned>(tx_last_failed_step_),
-               static_cast<int>(tx_last_error_us_), static_cast<int>(tx_last_arm_error_),
-               static_cast<unsigned>(tx_callback_busy_));
+               static_cast<unsigned>(tx_last_error_us_), static_cast<int>(tx_last_arm_error_));
     }
     for (uint8_t i = 0; i < 3; i++) toggle_pending_[i] = false;
     if (control_switch_ != nullptr) control_switch_->publish_state(false);
@@ -1118,14 +1167,14 @@ void AvenliBusV4::log_stats_() {
            static_cast<unsigned>(forwarded_main_edges_),
            static_cast<unsigned>(packet_queue_dropped_), static_cast<unsigned>(changes_logged_));
 
-  ESP_LOGI(TAG, "HEALTH DISP timing=%u timeout=%u resync=%u rapid=%u | MAIN timing=%u timeout=%u resync=%u rapid=%u | TX timing=%u timeout=%u cb_busy=%u late_max=%u early_max=%u us | feedback=%s | boot=%s(%d)",
+  ESP_LOGI(TAG, "HEALTH DISP timing=%u timeout=%u resync=%u rapid=%u | MAIN timing=%u timeout=%u resync=%u rapid=%u | TX RMT ready=%s timing=%u timeout=%u readback=%u/66 | feedback=%s | boot=%s(%d)",
            static_cast<unsigned>(display_.timing_errors), static_cast<unsigned>(display_.rx_timeouts),
            static_cast<unsigned>(display_.resyncs), static_cast<unsigned>(display_.rapid_edges),
            static_cast<unsigned>(main_.timing_errors), static_cast<unsigned>(main_.rx_timeouts),
            static_cast<unsigned>(main_.resyncs), static_cast<unsigned>(main_.rapid_edges),
+           tx_rmt_ready_.load() ? "yes" : "no",
            static_cast<unsigned>(tx_timing_errors_), static_cast<unsigned>(tx_timeouts_),
-           static_cast<unsigned>(tx_callback_busy_), static_cast<unsigned>(tx_max_late_us_),
-           static_cast<unsigned>(tx_max_early_us_), have_main_status_ ? "fresh" : "unknown",
+           static_cast<unsigned>(tx_readback_count_.load()), have_main_status_ ? "fresh" : "unknown",
            reset_name_(esp_reset_reason()), static_cast<int>(esp_reset_reason()));
   const uint16_t w = override_word_;
   ESP_LOGI(TAG,
