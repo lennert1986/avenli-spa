@@ -1,6 +1,6 @@
 # Avenli & Compatible Spas – ESPHome / Home Assistant Integration
 
-**Version:** 1.9.7 (E1–E7 display mapping verified on tested alternate unit; legacy V1.9.1 field-tested) · **Status:** experimental hardware integration
+**Version:** 1.9.8 (production-oriented cleanup; E1–E7 display mapping verified on tested alternate unit) · **Status:** experimental hardware integration
 
 An ESP32 sits between the original Avenli spa control panel and mainboard. It forwards the manufacturer's proprietary pulse-based communication and exposes temperature, bubble, filtration and heating controls to Home Assistant through ESPHome.
 
@@ -48,15 +48,15 @@ avenli_bus_v4:
 - `legacy`: original V1.9.1 packet filters; manual override for the original pump.
 - `alternate`: observed panel byte 2 = 0x00; mainboard byte 2 may vary. Celsius setpoint/status decoding and command mapping need supervised hardware validation. The alternate Celsius/Fahrenheit panel fields have been observed to match the legacy interpretation (40 C / 104 F); functional and status bits still require validation.
 
-The optional raw RX byte sensors in the examples are diagnostic values, not verified error codes. See [protocol notes](docs/PROTOCOL.md). Do not rely on unverified status bits for safety or unattended automation.
+Optional raw RX byte sensors are diagnostic values, not verified error codes on every variant. See [protocol notes](docs/PROTOCOL.md). Do not rely on unverified status bits for safety or unattended automation.
 
-## Mainboard fault diagnostics (V1.9.7)
+## Mainboard fault diagnostics (V1.9.8)
 
-Optional `mainboard_c_frame`, `mainboard_f_frame` and `mainboard_fault_candidate` text sensors expose original checksum-valid mainboard telegrams in Home Assistant. They work in passive and HA-control modes, independently of temperature/status decoding. On the author's alternate-protocol spa, simultaneous byte 2 = 0x06 matched a real panel E6; 0x00 was observed after it cleared. The user then confirmed that test bytes 1–7 display E1–E7. Optional `mainboard_fault_code` and `mainboard_fault_raw` expose those mappings from real RX frames; values above 7 and other variants remain unknown. Synthetic display tests do not confirm the physical trigger conditions for every fault. Zero is not proof of safe operation. A [separate isolated-panel bench tester](examples/display-bench.yaml) can exercise raw values without any connection to a spa mainboard. See [fault research and YAML configuration](docs/ERROR_CODES.md).
+Optional `mainboard_c_frame`, `mainboard_f_frame` and `mainboard_fault_candidate` text sensors expose original checksum-valid mainboard telegrams in Home Assistant. They work in passive and HA-control modes, independently of temperature/status decoding. On the author's alternate-protocol spa, simultaneous byte 2 = 0x06 matched a real panel E6; 0x00 was observed after it cleared. The user then confirmed that test bytes 1–7 display E1–E7. Optional `mainboard_fault_code` and `mainboard_fault_raw` expose those mappings from real RX frames; values above 7 and other variants remain unknown. Synthetic display tests do not confirm the physical trigger conditions for every fault. Zero is not proof of safe operation. See [fault-code evidence and YAML configuration](docs/ERROR_CODES.md).
 
-## Optional connected-panel test (V1.9.6)
+## Upgrading from V1.9.6/V1.9.7
 
-See [experimental panel alarm test](docs/PANEL_ALARM_TEST.md). Disabled by default. It attempts one additional nonzero alarm telegram only in the known idle timing window of the tested alternate model; genuine mainboard data is never rewritten. The isolated bench tester is still the preferred method. The user verified E1–E7 display labels on the tested unit; full timing/reliability validation and the earlier watchdog investigation are outstanding. Disable the optional test once finished.
+The experimental alarm-generation code, bench firmware and their test documentation have been removed from the current source. Delete `experimental_panel_alarm_test` and any associated template number/button from your ESPHome YAML before compiling V1.9.8. The earlier alarm test is preserved in Git history, not in the current firmware. Mainboard fault detection and optional passive diagnostics are unchanged.
 
 ## Why ESP8266 is not supported
 
@@ -148,7 +148,7 @@ Use the molded contact numbers, not wire colours or an assumed viewing orientati
 
 ## Installation
 
-The field-tested source release is V1.9.1; main now contains experimental V1.9.3. Use the complete `avenli-spa-V1.9.1.zip` source distribution for the ESPHome component and example YAML. The current component is published under `components/avenli_bus_v4/`. The original V1.9.1 source was verified against the field-tested archive before the V1.9.3 changes. **GitHub-source compilation and hardware validation have not yet been rerun.**
+The original field-tested source release is V1.9.1. Main now contains V1.9.8 with automatic protocol identification, passive fault decoding and the original bridge/control functions. The current component lives under `components/avenli_bus_v4/`. The V1.9.6 alarm experiment verified E1–E7 display labels on the author's alternate panel. The latest complete firmware build and long-term reliability validation remain outstanding.
 
 ESPHome can now load the component directly from GitHub:
 
