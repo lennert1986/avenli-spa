@@ -69,9 +69,6 @@ class AvenliBusV4 : public Component {
     bridge_d2m_cfg_ = v;
   }
   void set_bridge_mainboard_to_display(bool v) { bridge_mainboard_to_display_ = v; }
-  void set_experimental_panel_alarm_test(bool enabled) { experimental_panel_alarm_test_ = enabled; }
-  // Manual, single-frame test. No test frame is sent to the mainboard.
-  void request_panel_alarm_test(int raw);
   void set_debug_level(uint8_t v) { debug_level_ = v; }
   void set_max_setpoint(uint8_t v) { max_setpoint_ = v; }
   void set_min_setpoint(uint8_t v) { min_setpoint_ = v; }
@@ -175,21 +172,6 @@ class AvenliBusV4 : public Component {
   volatile bool bridge_mainboard_to_display_{true};
   bool bridge_d2m_cfg_{true};
   uint8_t debug_level_{2};
-
-  // Optional experimental single-frame test on the display bus only.
-  bool experimental_panel_alarm_test_{false};
-  PanelAlarmTestGate panel_test_gate_{};  // decoder task only
-  esp_timer_handle_t panel_test_timer_{nullptr};
-  portMUX_TYPE panel_test_mux_ = portMUX_INITIALIZER_UNLOCKED;
-  volatile uint8_t panel_test_request_{0};
-  volatile uint32_t panel_test_requested_us_{0};
-  volatile bool panel_test_active_{false};
-  volatile bool panel_test_interrupted_{false};
-  volatile uint8_t panel_test_result_{0};  // 1 timeout, 2 sent, 3 interrupted
-  uint8_t panel_test_code_{0};
-  uint8_t panel_test_index_{0};
-  uint16_t panel_test_durations_[66]{};
-  uint32_t panel_test_started_us_{0};
 
   // ---- control configuration ----
   uint8_t max_setpoint_{40};
@@ -307,10 +289,6 @@ class AvenliBusV4 : public Component {
                        bool checksum_ok, bool poll, bool patched);
   void manage_mode_();
   void try_start_tx_();
-  void try_start_panel_alarm_test_();
-  static void panel_test_timer_cb_(void *arg);
-  void panel_test_step_();
-  void panel_test_finish_locked_(bool sent);
   void enter_fallback_(uint8_t reason);
 
   static void tx_timer_cb_(void *arg);
