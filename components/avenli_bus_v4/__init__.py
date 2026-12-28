@@ -40,6 +40,8 @@ CONF_HEATER_CONTROL = "heater_control"
 CONF_CONTROL_ENABLED = "control_enabled"
 CONF_SETPOINT_CONTROL = "setpoint_control"
 CONF_MAINBOARD_FAULT_CANDIDATE = "mainboard_fault_candidate"
+CONF_MAINBOARD_FAULT_CODE = "mainboard_fault_code"
+CONF_MAINBOARD_FAULT_RAW = "mainboard_fault_raw"
 MAINBOARD_FRAME_FIELDS = ("mainboard_c_frame", "mainboard_f_frame")
 
 FN_PUMP, FN_BUBBLES, FN_HEATER, FN_CONTROL = 0, 1, 2, 10
@@ -84,6 +86,13 @@ CONFIG_SCHEMA = cv.All(
                 )
                 for key in MAINBOARD_FRAME_FIELDS
             },
+            cv.Optional(CONF_MAINBOARD_FAULT_CODE): text_sensor.text_sensor_schema(
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+                icon="mdi:alert-circle-outline",
+            ),
+            cv.Optional(CONF_MAINBOARD_FAULT_RAW): sensor.sensor_schema(
+                accuracy_decimals=0, entity_category=ENTITY_CATEGORY_DIAGNOSTIC
+            ),
             cv.Optional(CONF_MAINBOARD_FAULT_CANDIDATE): text_sensor.text_sensor_schema(
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
                 icon="mdi:alert-circle-outline",
@@ -148,6 +157,13 @@ async def to_code(config):
     if CONF_MAINBOARD_FAULT_CANDIDATE in config:
         s = await text_sensor.new_text_sensor(config[CONF_MAINBOARD_FAULT_CANDIDATE])
         cg.add(var.set_mainboard_fault_candidate_sensor(s))
+
+    if CONF_MAINBOARD_FAULT_CODE in config:
+        s = await text_sensor.new_text_sensor(config[CONF_MAINBOARD_FAULT_CODE])
+        cg.add(var.set_mainboard_fault_code_sensor(s))
+    if CONF_MAINBOARD_FAULT_RAW in config:
+        s = await sensor.new_sensor(config[CONF_MAINBOARD_FAULT_RAW])
+        cg.add(var.set_mainboard_fault_raw_sensor(s))
 
     if CONF_CURRENT_TEMPERATURE in config:
         s = await sensor.new_sensor(config[CONF_CURRENT_TEMPERATURE])
