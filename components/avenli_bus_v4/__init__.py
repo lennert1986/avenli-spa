@@ -8,6 +8,7 @@ from esphome.const import (
     STATE_CLASS_MEASUREMENT,
     UNIT_CELSIUS,
     ENTITY_CATEGORY_CONFIG,
+    ENTITY_CATEGORY_DIAGNOSTIC,
 )
 
 AUTO_LOAD = ["sensor", "binary_sensor", "switch", "number"]
@@ -27,6 +28,7 @@ CONF_DEBUG_LEVEL = "debug_level"
 CONF_MAX_SETPOINT = "max_setpoint"
 CONF_MIN_SETPOINT = "min_setpoint"
 CONF_COMMAND_MODE = "command_mode"
+CONF_PROTOCOL_VARIANT = "protocol_variant"
 CONF_CURRENT_TEMPERATURE = "current_temperature"
 CONF_SETPOINT = "setpoint"
 CONF_PUMP_ACTIVE = "pump_active"
@@ -41,6 +43,15 @@ CONF_SETPOINT_CONTROL = "setpoint_control"
 FN_PUMP, FN_BUBBLES, FN_HEATER, FN_CONTROL = 0, 1, 2, 10
 
 COMMAND_MODES = {"level": 0, "toggle": 1}
+PROTOCOL_VARIANTS = {"legacy": 0, "alternate": 1}
+RAW_FRAMES = ("panel", "main_c", "main_f")
+RAW_BYTE_FIELDS = {
+    cv.Optional(f"{prefix}_byte{i}"): sensor.sensor_schema(
+        accuracy_decimals=0, entity_category=ENTITY_CATEGORY_DIAGNOSTIC
+    )
+    for prefix in RAW_FRAMES
+    for i in range(4)
+}
 
 
 def _check_setpoints(config):
@@ -63,6 +74,8 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_MAX_SETPOINT, default=40): cv.int_range(min=20, max=42),
             cv.Optional(CONF_MIN_SETPOINT, default=20): cv.int_range(min=10, max=42),
             cv.Optional(CONF_COMMAND_MODE, default="level"): cv.enum(COMMAND_MODES, lower=True),
+            cv.Optional(CONF_PROTOCOL_VARIANT, default="legacy"): cv.enum(PROTOCOL_VARIANTS, lower=True),
+            **RAW_BYTE_FIELDS,
             cv.Optional(CONF_CURRENT_TEMPERATURE): sensor.sensor_schema(
                 unit_of_measurement=UNIT_CELSIUS,
                 accuracy_decimals=0,
@@ -107,6 +120,14 @@ async def to_code(config):
     cg.add(var.set_max_setpoint(config[CONF_MAX_SETPOINT]))
     cg.add(var.set_min_setpoint(config[CONF_MIN_SETPOINT]))
     cg.add(var.set_command_mode(config[CONF_COMMAND_MODE]))
+    cg.add(var.set_protocol_variant(config[CONF_PROTOCOL_VARIANT]))
+
+    for frame, prefix in enumerate(RAW_FRAMES):
+        for i in range(4):
+            key = f"{prefix}_byte{i}"
+            if key in config:
+                s = await sensor.new_sensor(config[key])
+                cg.add(var.set_raw_byte_sensor(frame, i, s))
 
     if CONF_CURRENT_TEMPERATURE in config:
         s = await sensor.new_sensor(config[CONF_CURRENT_TEMPERATURE])
