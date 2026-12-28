@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.9.9 — 2026-12-28 (communication hardening)
+
+- Validate complete header and data timing, edge sequence and checksum; abandon incomplete/overflowed frames and resynchronize. Bound edge processing and preserve captured RX timestamps.
+- Add sender progress/frame deadlines and pulse timing validation, release TX on failure and recover native pass-through.
+- Require fresh panel/mainboard feedback for HA control; invalidate stale measured temperature, panel setpoint and equipment status rather than retaining stale positive indications.
+- Add bus health diagnostics and host decoder/deadline regression tests, including timestamp wraparound.
+- Original mainboard alarms and native pass-through remain unchanged. CPU0 watchdog root cause and physical timing remain unverified.
+
 ## 1.9.8 — 2026-12-28 (production-oriented cleanup)
 
 - Remove experimental connected-panel alarm generation, its timer/ISR additions, gate, YAML option and test-specific API from the firmware.

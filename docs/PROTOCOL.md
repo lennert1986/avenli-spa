@@ -1,4 +1,4 @@
-# Protocol research notes · V1.9.1–V1.9.8
+# Protocol research notes · V1.9.1–V1.9.9
 
 This document describes observed signal behavior, not an official Avenli protocol specification.
 
@@ -73,3 +73,9 @@ Auto mode requires three consecutive checksum-valid original panel frames with p
 ## Fault code observations (V1.9.8)
 
 See [fault-code evidence](ERROR_CODES.md) for the observed E6 correlation, user-verified E1–E7 display labels, and documented manufacturer error descriptions. The production bridge never modifies or synthesizes mainboard fault bytes. Temporary test transmitters were removed after the display mapping was verified.
+
+## V1.9.9 receiver and transmitter deadlines
+
+Timing acceptance uses both measured header LOW (2.2–3.6 ms) and HIGH (5–7 ms). Data LOW is either 250–700 µs or 1050–1700 µs (ambiguous intermediate widths are rejected); HIGH is 250–700 µs. A partial data frame expires after a 4 ms gap or 100 ms total. A missing edge or ring overflow invalidates the partial frame. RX timestamps are captured at the edge, not at decode time. These limits are provisional based on captures from the tested hardware.
+
+The store-and-forward software TX timer detects early/late callbacks (−20/+150 µs), and the independent decoder task checks progress (10 ms) and total duration (100 ms). A timing failure releases the bus and requests pass-through. This is not a hardware watchdog or an acknowledgement mechanism. A completely stalled CPU or an interrupt storm can still prevent software recovery. Test on isolated hardware before enabling connected control.

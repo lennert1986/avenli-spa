@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <atomic>
+#include "bus_timing.h"
 #include "protocol.h"
 #include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
@@ -109,14 +111,15 @@ class AvenliBusV4 : public Component {
   static constexpr uint16_t BUF_MASK = BUF_SIZE - 1;
 
   struct Edge {
+    uint32_t t_us;
     uint16_t us;
     uint8_t level;
   };
 
   struct Side {
     volatile Edge buf[BUF_SIZE]{};
-    volatile uint16_t head{0};
-    volatile uint16_t tail{0};
+    std::atomic<uint32_t> head{0};
+    std::atomic<uint32_t> tail{0};
     volatile uint32_t last_edge_us{0};
     volatile uint32_t edges{0};
     volatile uint32_t dropped{0};
@@ -125,10 +128,15 @@ class AvenliBusV4 : public Component {
     volatile int8_t suppress_level{-1};
     volatile uint32_t suppress_until_us{0};
 
-    bool header{false};
-    uint8_t n{0};
-    uint16_t lows[32]{};
-    uint8_t packet[4]{};
+    TimingDecoder decoder{};
+    uint32_t observed_drops{0};
+    uint8_t rapid_streak{0};  // ISR only
+    volatile uint32_t rapid_edges{0};
+    uint32_t timing_errors{0};
+    uint32_t rx_timeouts{0};
+    uint32_t resyncs{0};
+    uint32_t last_good_us{0};
+    bool have_good{false};
     uint32_t headers{0};
     uint32_t candidates{0};
     uint32_t valid{0};
@@ -136,7 +144,6 @@ class AvenliBusV4 : public Component {
     uint32_t aborted{0};
     uint16_t last_header_low_us{0};
     uint16_t last_header_high_us{0};
-    uint16_t pending_low_us{0};
     uint16_t short_low_min{0xFFFF};
     uint16_t short_low_max{0};
     uint16_t long_low_min{0xFFFF};
@@ -144,7 +151,7 @@ class AvenliBusV4 : public Component {
     uint16_t high_min{0xFFFF};
     uint16_t high_max{0};
 
-    // Frame timing (absolute, approximate, written by decoder task)
+    // Frame timing (actual captured edge timestamps, written by decoder task)
     uint32_t frame_start_us{0};
     uint32_t frame_end_us{0};
   };
@@ -185,7 +192,7 @@ class AvenliBusV4 : public Component {
   // ---- control state (shared core 0 / core 1) ----
   volatile bool control_requested_{false};  // set by HA
   volatile bool control_active_{false};     // actual mode, set by decoder task
-  volatile uint8_t fallback_reason_{0};     // set by decoder task, read+cleared by loop
+  std::atomic<uint8_t> fallback_reason_{0};     // set by decoder task, read+cleared by loop
   // LEVEL mode: one 16-bit word = (mask << 8) | value, so one write is atomic.
   volatile uint16_t override_word_{0};
   // Setpoint override, -1 = none (follow display)
@@ -208,6 +215,16 @@ class AvenliBusV4 : public Component {
   volatile uint8_t tx_idx_{0};
   volatile bool tx_active_{false};
   volatile bool tx_pending_{false};
+  std::atomic_flag tx_guard_ = ATOMIC_FLAG_INIT; // nonblocking task/callback ownership
+  uint32_t tx_started_us_{0};
+  uint32_t tx_progress_us_{0};
+  uint32_t tx_expected_us_{0};
+  volatile uint32_t tx_timing_errors_{0};
+  volatile uint32_t tx_timeouts_{0};
+  volatile uint32_t tx_callback_busy_{0};
+  std::atomic<bool> tx_fault_pending_{false};
+  uint32_t fallback_requested_us_{0};
+  bool fallback_pending_{false};
   uint8_t tx_pending_packet_[4]{};
   uint32_t tx_pending_since_us_{0};
   volatile uint32_t tx_sent_{0};
@@ -261,6 +278,9 @@ class AvenliBusV4 : public Component {
   // ---- core 1 state ----
   uint8_t display_setpoint_{0};      // last setpoint seen from display
   bool have_main_status_{false};
+  bool have_panel_setpoint_{false};
+  uint32_t last_main_status_ms_{0};
+  uint32_t last_panel_setpoint_ms_{0};
   uint8_t main_status_{0};           // last byte1 from mainboard (C telegram)
   // TOGGLE mode closed loop
   bool toggle_pending_[3]{false, false, false};
@@ -282,25 +302,28 @@ class AvenliBusV4 : public Component {
   bool pop_(Side &s, Edge &e);
   void drain_(Side &s, bool from_display);
   void process_edge_(Side &s, Edge e, bool from_display);
-  void decode_(Side &s);
+  void rx_abort_(Side &s, bool from_display);
+  void expire_feedback_(uint32_t now_ms);
+  void recover_tx_timeout_();
   void on_display_frame_(const uint8_t *p, bool ok, uint8_t *sent, bool &patched);
   void build_patched_(const uint8_t *in, uint8_t *out);
   void enqueue_packet_(const uint8_t *p, const uint8_t *sent, bool from_display,
-                       bool checksum_ok, bool poll, bool patched);
+                       bool checksum_ok, bool poll, bool patched, uint32_t rx_us);
   void manage_mode_();
   void try_start_tx_();
   void enter_fallback_(uint8_t reason);
 
   static void tx_timer_cb_(void *arg);
-  void tx_step_();
+  void tx_step_locked_(bool timer_callback);
+  void abort_tx_locked_(bool timing_error);
 
   bool checksum_(const uint8_t *p) const;
   bool is_poll_(const uint8_t *p) const;
   void log_packet_(const PacketEvent &event, bool changed, const uint8_t *prev);
   void process_packet_(const PacketEvent &event);
-  void publish_main_(const uint8_t *p);
+  void publish_main_(const uint8_t *p, uint32_t rx_ms);
   void publish_mainboard_diagnostics_(uint32_t now);
-  void publish_display_(const uint8_t *p);
+  void publish_display_(const uint8_t *p, uint32_t rx_ms);
   void handle_toggle_mode_();
   void log_stats_();
 };

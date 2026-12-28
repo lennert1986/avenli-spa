@@ -15,15 +15,8 @@ static const char *const TAG = "avenli_bus_v4";
 // ---------------------------------------------------------------------------
 // Protocol timing
 // ---------------------------------------------------------------------------
-// Header: LOW ~2.88 ms followed by HIGH ~6.02 ms. Detected on the HIGH part.
-static constexpr uint16_t HEADER_HIGH_MIN = 5000;
-static constexpr uint16_t HEADER_HIGH_MAX = 7000;
-// Data is carried by the LOW pulse length on both sides (long LOW = bit 1).
-static constexpr uint16_t BIT_LOW_MIN = 250;
-static constexpr uint16_t BIT_LOW_MAX = 1700;
-static constexpr uint16_t LOW_THRESHOLD = 900;
-static constexpr uint16_t BIT_HIGH_MIN = 250;
-static constexpr uint16_t BIT_HIGH_MAX = 700;
+// Receiver timing and deadlines are shared with the host-tested decoder.
+
 static constexpr uint32_t MIRROR_SUPPRESS_US = 50;
 
 // Transmit timing towards the mainboard, copied from the measured display.
@@ -168,12 +161,12 @@ void AvenliBusV4::setup() {
   // Control always starts OFF after boot: pure pass-through.
   if (control_switch_ != nullptr) control_switch_->publish_state(false);
 
-  ESP_LOGI(TAG, "V1.9.8 bridge started: display=GPIO%d main=GPIO%d, control OFF, max setpoint %u C",
+  ESP_LOGI(TAG, "V1.9.9 bridge started: display=GPIO%d main=GPIO%d, control OFF, max setpoint %u C",
            static_cast<int>(display_gpio_), static_cast<int>(main_gpio_), max_setpoint_);
 }
 
 void AvenliBusV4::dump_config() {
-  ESP_LOGCONFIG(TAG, "Avenli bus V4 - bridge V1.9.8 (LOW decoder + HA control, C/F setpoint)");
+  ESP_LOGCONFIG(TAG, "Avenli bus V4 - bridge V1.9.9 (LOW decoder + HA control, C/F setpoint)");
   LOG_PIN("  Display bus: ", display_pin_);
   LOG_PIN("  Mainboard bus: ", main_pin_);
   ESP_LOGCONFIG(TAG, "  Command mode: %s",
@@ -234,15 +227,29 @@ void AvenliBusV4::edge_isr_(Side &src, Side &dst, gpio_num_t src_gpio,
   const uint32_t elapsed = now - src.last_edge_us;
   src.last_edge_us = now;
   src.edges++;
-  const uint16_t next = (src.head + 1) & BUF_MASK;
-  if (next == src.tail) {
+  // Bound decoder load during an edge storm; the native bridge above remains transparent.
+  if (elapsed < 120) {
+    src.rapid_edges++;
+    if (src.rapid_streak < 16) src.rapid_streak++;
+  } else {
+    src.rapid_streak = 0;
+  }
+  if (src.rapid_streak >= 16) {
     src.dropped++;
     return;
   }
-  const uint16_t head = src.head;
+  const uint32_t head = src.head.load(std::memory_order_relaxed);
+  const uint32_t next = (head + 1) & BUF_MASK;
+  if (next == src.tail.load(std::memory_order_acquire)) {
+    src.dropped++;
+    return;
+  }
+  src.buf[head].t_us = now;
   src.buf[head].us = static_cast<uint16_t>(elapsed > 65535 ? 65535 : elapsed);
   src.buf[head].level = level;
-  src.head = next;
+  src.head.store(next, std::memory_order_release);
+
+
 }
 
 // ---------------------------------------------------------------------------
@@ -256,6 +263,7 @@ void AvenliBusV4::decoder_task_() {
   while (true) {
     drain_(display_, true);
     drain_(main_, false);
+    recover_tx_timeout_();
     manage_mode_();
     try_start_tx_();
     vTaskDelay(1);
@@ -263,72 +271,61 @@ void AvenliBusV4::decoder_task_() {
 }
 
 bool AvenliBusV4::pop_(Side &s, Edge &e) {
-  const uint16_t tail = s.tail;
-  if (tail == s.head) return false;
+  const uint32_t tail = s.tail.load(std::memory_order_relaxed);
+  if (tail == s.head.load(std::memory_order_acquire)) return false;
+  e.t_us = s.buf[tail].t_us;
   e.us = s.buf[tail].us;
   e.level = s.buf[tail].level;
-  s.tail = (tail + 1) & BUF_MASK;
+  s.tail.store((tail + 1) & BUF_MASK, std::memory_order_release);
   return true;
 }
 
+void AvenliBusV4::rx_abort_(Side &s, bool from_display) {
+  s.aborted++;
+  if (from_display) {
+    if (consecutive_display_bad_ < 255) consecutive_display_bad_++;
+    if (control_active_ && consecutive_display_bad_ >= FALLBACK_BAD_DISPLAY)
+      enter_fallback_(1);
+  }
+}
+
 void AvenliBusV4::drain_(Side &s, bool from_display) {
+  // A dropped edge invalidates the entire in-flight telegram. Never splice
+  // together bits from opposite sides of a ring-buffer overflow.
+  const uint32_t dropped = s.dropped;
+  if (dropped != s.observed_drops) {
+    s.observed_drops = dropped;
+    s.tail.store(s.head.load(std::memory_order_acquire), std::memory_order_release);
+    s.decoder.reset();
+    s.resyncs++;
+    rx_abort_(s, from_display);
+    if (control_active_) enter_fallback_(4);
+    return;
+  }
   Edge e;
-  while (pop_(s, e)) process_edge_(s, e, from_display);
+  // Give the other side and timer task a chance even on a noisy bus.
+  for (uint16_t i = 0; i < 192; i++) {
+    if (!pop_(s, e)) {
+      if (s.decoder.expire(now_us32())) {
+        s.rx_timeouts++;
+        rx_abort_(s, from_display);
+      }
+      break;
+    }
+    if (s.dropped != s.observed_drops) break;
+    process_edge_(s, e, from_display);
+  }
 }
 
 void AvenliBusV4::process_edge_(Side &s, Edge e, bool from_display) {
-  if (e.level != 0) {
-    // Rising edge: e.us is the LOW pulse that just ended (carries the bit).
-    if (!s.header) {
-      s.pending_low_us = e.us;
-      return;
-    }
-    if (e.us < BIT_LOW_MIN || e.us > BIT_LOW_MAX) {
-      if (s.n > 0) s.aborted++;
-      s.header = false;
-      s.n = 0;
-      return;
-    }
-    if (e.us > LOW_THRESHOLD) {
-      if (e.us < s.long_low_min) s.long_low_min = e.us;
-      if (e.us > s.long_low_max) s.long_low_max = e.us;
-    } else {
-      if (e.us < s.short_low_min) s.short_low_min = e.us;
-      if (e.us > s.short_low_max) s.short_low_max = e.us;
-    }
-    s.lows[s.n++] = e.us;
-    if (s.n < 32) return;
-
-    s.header = false;
-    s.n = 0;
-    s.candidates++;
-    s.frame_end_us = now_us32();
-    decode_(s);
-
-    const bool poll = is_poll_(s.packet);
-    const bool ok = checksum_(s.packet);
-    if (ok) s.valid++;
-    else if (!poll) s.bad++;
-
-    uint8_t sent[4];
-    bool patched = false;
-    if (from_display) on_display_frame_(s.packet, ok, sent, patched);
-    else memcpy(sent, s.packet, 4);
-    enqueue_packet_(s.packet, sent, from_display, ok, poll, patched);
-    return;
-  }
-
-  // Falling edge: e.us is the HIGH pulse that just ended.
-  if (e.us >= HEADER_HIGH_MIN && e.us <= HEADER_HIGH_MAX) {
-    if (s.header && s.n > 0) s.aborted++;
-    s.header = true;
-    s.n = 0;
+  const auto r = s.decoder.consume(e.t_us, e.us, e.level);
+  if (r.timing_error) s.timing_errors++;
+  if (r.aborted) rx_abort_(s, from_display);
+  if (r.header) {
     s.headers++;
-    s.last_header_low_us = s.pending_low_us;
+    s.last_header_low_us = r.header_low;
     s.last_header_high_us = e.us;
-
-    // Approximate frame start (decoder runs up to ~1-2 ms behind the bus).
-    s.frame_start_us = now_us32() - e.us - s.pending_low_us;
+    s.frame_start_us = e.t_us - e.us - r.header_low;
     Side &other = from_display ? main_ : display_;
     if (other.frame_end_us != 0) {
       const uint32_t gap = s.frame_start_us - other.frame_end_us;
@@ -342,26 +339,48 @@ void AvenliBusV4::process_edge_(Side &s, Edge e, bool from_display) {
         }
       }
     }
+  }
+  if (r.low_bit) {
+    uint16_t &lo = e.us > LOW_THRESHOLD ? s.long_low_min : s.short_low_min;
+    uint16_t &hi = e.us > LOW_THRESHOLD ? s.long_low_max : s.short_low_max;
+    if (e.us < lo) lo = e.us;
+    if (e.us > hi) hi = e.us;
+  }
+  if (r.high_bit) {
+    if (e.us < s.high_min) s.high_min = e.us;
+    if (e.us > s.high_max) s.high_max = e.us;
+  }
+  if (!r.frame || s.dropped != s.observed_drops) return;
+  s.candidates++;
+  s.frame_end_us = e.t_us;
+  const uint8_t *p = s.decoder.packet();
+  const bool poll = is_poll_(p);
+  const bool ok = checksum_(p);
+  if (ok) s.valid++;
+  else if (!poll) s.bad++;
+
+  // Do not revive communications by decoding old buffered telegrams.
+  if (elapsed_at_least(now_us32(), e.t_us, TX_PENDING_TIMEOUT_US)) {
+    rx_abort_(s, from_display);
     return;
   }
-
-  if (!s.header || s.n == 0) return;
-  if (e.us < BIT_HIGH_MIN || e.us > BIT_HIGH_MAX) {
-    s.aborted++;
-    s.header = false;
-    s.n = 0;
-    return;
+  uint8_t sent[4];
+  bool patched = false;
+  if (from_display) {
+    on_display_frame_(p, ok, sent, patched);
+    if (ok && panel_command_frame(protocol_variant_, p) && plausible_panel_setpoint(p)) {
+      s.have_good = true;
+      s.last_good_us = e.t_us;
+    }
+  } else {
+    memcpy(sent, p, 4);
+    if (ok && !poll && mainboard_status_frame(protocol_variant_, p) &&
+        (p[1] & 0x08) == 0 && p[0] >= 1 && p[0] <= 60) {
+      s.have_good = true;
+      s.last_good_us = e.t_us;
+    }
   }
-  if (e.us < s.high_min) s.high_min = e.us;
-  if (e.us > s.high_max) s.high_max = e.us;
-}
-
-void AvenliBusV4::decode_(Side &s) {
-  memset(s.packet, 0, sizeof(s.packet));
-  for (uint8_t i = 0; i < 32; i++) {
-    s.packet[i / 8] <<= 1;
-    if (s.lows[i] > LOW_THRESHOLD) s.packet[i / 8] |= 1;
-  }
+  enqueue_packet_(p, sent, from_display, ok, poll, patched, e.t_us);
 }
 
 // A complete telegram from the display has been decoded.
@@ -382,7 +401,7 @@ void AvenliBusV4::on_display_frame_(const uint8_t *p, bool ok, uint8_t *sent, bo
   }
   consecutive_display_bad_ = 0;
 
-  if (!control_active_) {
+  if (!control_active_ || !control_requested_) {
     // Pass-through: just track the panel so a later switch-over starts clean.
     if (panel_command_frame(protocol_variant_, p)) {
       last_display_byte0_ = p[0];
@@ -397,7 +416,7 @@ void AvenliBusV4::on_display_frame_(const uint8_t *p, bool ok, uint8_t *sent, bo
 
   // Hand over to the transmitter. A newer telegram replaces an unsent one.
   memcpy(tx_pending_packet_, sent, 4);
-  tx_pending_since_us_ = now_us32();
+  tx_pending_since_us_ = display_.frame_end_us;
   tx_pending_ = true;
 }
 
@@ -451,23 +470,40 @@ void AvenliBusV4::build_patched_(const uint8_t *in, uint8_t *out) {
   out[3] = frame_checksum(out);
 }
 
-// Switch between pass-through and control only while the display bus is idle.
+// Only take over on a healthy bus. On loss of communication, release the
+// transmitter and return to the original bridge, not an invented status.
 void AvenliBusV4::manage_mode_() {
   const uint32_t now = now_us32();
+  const bool display_fresh = display_.have_good &&
+      !elapsed_at_least(now, display_.last_good_us, MAIN_STATUS_TIMEOUT_US);
+  const bool main_fresh = main_.have_good &&
+      !elapsed_at_least(now, main_.last_good_us, MAIN_STATUS_TIMEOUT_US);
+
+  if (!display_fresh) display_.have_good = false;
+  if (!main_fresh) main_.have_good = false;
 
   if (control_active_) {
-    if (consecutive_collisions_ >= FALLBACK_COLLISIONS) enter_fallback_(3);
-    else if (static_cast<int32_t>(now - last_tx_ok_us_) > static_cast<int32_t>(FALLBACK_NO_TX_US))
-      enter_fallback_(2);
+    if (tx_fault_pending_.exchange(false)) enter_fallback_(7);
+    else if (!display_fresh) enter_fallback_(5);
+    else if (!main_fresh) enter_fallback_(6);
+    else if (consecutive_collisions_ >= FALLBACK_COLLISIONS) enter_fallback_(3);
+    else if (elapsed_at_least(now, last_tx_ok_us_, FALLBACK_NO_TX_US)) enter_fallback_(2);
   }
 
-  if (control_requested_ == control_active_) return;
+  if (fallback_pending_) control_requested_ = false;
+  if (control_requested_ == control_active_) {
+    fallback_pending_ = false;
+    return;
+  }
   if (tx_active_) return;
-  if (gpio_get_level_fast(display_gpio_) == 0) return;
-  if (now - display_.last_edge_us < IDLE_BEFORE_TX_US) return;
-
+  const bool display_idle = gpio_get_level_fast(display_gpio_) != 0 &&
+      elapsed_at_least(now, display_.last_edge_us, IDLE_BEFORE_TX_US);
   if (control_requested_) {
-    if (protocol_variant_ == ProtocolVariant::AUTO) return;  // passive until identified
+    if (!display_fresh || !main_fresh || protocol_variant_ == ProtocolVariant::AUTO) {
+      enter_fallback_(!display_fresh ? 5 : 6);
+      return;
+    }
+    if (!display_idle) return;
     bridge_display_to_mainboard_ = false;
     gpio_set_level_fast(main_gpio_, 1);
     last_tx_ok_us_ = now;
@@ -475,6 +511,9 @@ void AvenliBusV4::manage_mode_() {
     consecutive_display_bad_ = 0;
     control_active_ = true;
   } else {
+    // An error must not strand the bridge indefinitely waiting for an idle edge.
+    if (!display_idle && !(fallback_pending_ &&
+        elapsed_at_least(now, fallback_requested_us_, 250000))) return;
     tx_pending_ = false;
     gpio_set_level_fast(main_gpio_, 1);
     override_word_ = 0;
@@ -482,29 +521,37 @@ void AvenliBusV4::manage_mode_() {
     for (uint8_t i = 0; i < 3; i++) press_frames_[i] = 0;
     bridge_display_to_mainboard_ = bridge_d2m_cfg_;
     control_active_ = false;
+    fallback_pending_ = false;
   }
 }
 
 void AvenliBusV4::enter_fallback_(uint8_t reason) {
-  if (!control_requested_) return;  // already on its way out
+  if (fallback_pending_ || (!control_requested_ && !control_active_)) return;
   control_requested_ = false;
+  fallback_pending_ = true;
+  fallback_requested_us_ = now_us32();
   fallback_reason_ = reason;
+  tx_pending_ = false;
 }
 
 // ---------------------------------------------------------------------------
 // Transmitter (display -> mainboard)
 // ---------------------------------------------------------------------------
 void AvenliBusV4::try_start_tx_() {
-  if (!tx_pending_ || tx_active_ || !control_active_) return;
+  if (!tx_pending_ || tx_active_ || !control_active_ || !control_requested_) return;
   const uint32_t now = now_us32();
-  if (now - tx_pending_since_us_ > TX_PENDING_TIMEOUT_US) {
+  if (elapsed_at_least(now, tx_pending_since_us_, TX_PENDING_TIMEOUT_US)) {
     tx_pending_ = false;
     tx_dropped_busy_++;
     return;
   }
-  // Mainboard bus must be released and quiet (not in the middle of its own telegram).
-  if (gpio_get_level_fast(main_gpio_) == 0) return;
-  if (now - main_.last_edge_us < IDLE_BEFORE_TX_US) return;
+  if (gpio_get_level_fast(main_gpio_) == 0 ||
+      !elapsed_at_least(now, main_.last_edge_us, IDLE_BEFORE_TX_US)) return;
+  if (tx_guard_.test_and_set(std::memory_order_acquire)) return;
+  if (tx_active_ || !control_requested_) {
+    tx_guard_.clear(std::memory_order_release);
+    return;
+  }
 
   uint8_t n = 0;
   tx_lvl_[n] = 0; tx_dur_[n++] = TX_HEADER_LOW;
@@ -517,43 +564,74 @@ void AvenliBusV4::try_start_tx_() {
   tx_count_ = n;
   tx_idx_ = 0;
   tx_pending_ = false;
+  tx_started_us_ = tx_progress_us_ = now_us32();
   tx_active_ = true;
-  tx_step_();
+  tx_step_locked_(false);
+  tx_guard_.clear(std::memory_order_release);
 }
 
-void AvenliBusV4::tx_timer_cb_(void *arg) { static_cast<AvenliBusV4 *>(arg)->tx_step_(); }
+void AvenliBusV4::tx_timer_cb_(void *arg) {
+  auto *self = static_cast<AvenliBusV4 *>(arg);
+  if (self->tx_guard_.test_and_set(std::memory_order_acquire)) {
+    self->tx_callback_busy_++;
+    return;  // watchdog recovers even if a callback never advances the TX
+  }
+  if (self->tx_active_) self->tx_step_locked_(true);
+  self->tx_guard_.clear(std::memory_order_release);
+}
 
-void AvenliBusV4::tx_step_() {
+void AvenliBusV4::abort_tx_locked_(bool timing_error) {
+  gpio_set_level_fast(main_gpio_, 1);
+  if (timing_error) {
+    tx_timing_errors_++;
+    tx_fault_pending_.store(true);
+  } else {
+    tx_collisions_++;
+    if (consecutive_collisions_ < 255) consecutive_collisions_++;
+  }
+  tx_active_ = false;
+}
+
+void AvenliBusV4::tx_step_locked_(bool timer_callback) {
+  const uint32_t now = now_us32();
+  if (timer_callback && !tx_timing_valid(now, tx_expected_us_)) {
+    abort_tx_locked_(true);
+    return;
+  }
   const uint8_t i = tx_idx_;
   if (i >= tx_count_) {
     gpio_set_level_fast(main_gpio_, 1);
-    tx_sent_++;
-    last_tx_ok_us_ = now_us32();
+    tx_sent_++;  // local completion, not a mainboard acknowledgement
+    last_tx_ok_us_ = now;
     consecutive_collisions_ = 0;
     tx_active_ = false;
     return;
   }
   const uint8_t lvl = tx_lvl_[i];
   if (lvl == 0 && gpio_get_level_fast(main_gpio_) == 0) {
-    // Someone else (the mainboard) holds the bus LOW: back off immediately.
-    gpio_set_level_fast(main_gpio_, 1);
-    tx_collisions_++;
-    if (consecutive_collisions_ < 255) consecutive_collisions_++;
-    tx_active_ = false;
+    abort_tx_locked_(false);
     return;
   }
   gpio_set_level_fast(main_gpio_, lvl);
+  tx_progress_us_ = now_us32();
+  tx_expected_us_ = tx_progress_us_ + tx_dur_[i];
   tx_idx_ = static_cast<uint8_t>(i + 1);
-  if (esp_timer_start_once(tx_timer_, tx_dur_[i]) != ESP_OK) {
-    gpio_set_level_fast(main_gpio_, 1);
-    tx_collisions_++;
-    if (consecutive_collisions_ < 255) consecutive_collisions_++;
-    tx_active_ = false;
+  if (esp_timer_start_once(tx_timer_, tx_dur_[i]) != ESP_OK)
+    abort_tx_locked_(true);
+}
+
+void AvenliBusV4::recover_tx_timeout_() {
+  if (!tx_active_ || tx_guard_.test_and_set(std::memory_order_acquire)) return;
+  if (tx_active_ && tx_timed_out(now_us32(), tx_started_us_, tx_progress_us_)) {
+    esp_timer_stop(tx_timer_);  // a late callback can only proceed under tx_guard_
+    tx_timeouts_++;
+    abort_tx_locked_(true);
   }
+  tx_guard_.clear(std::memory_order_release);
 }
 
 void AvenliBusV4::enqueue_packet_(const uint8_t *p, const uint8_t *sent, bool from_display,
-                                  bool checksum_ok, bool poll, bool patched) {
+                                  bool checksum_ok, bool poll, bool patched, uint32_t rx_us) {
   PacketEvent event{};
   memcpy(event.packet, p, 4);
   memcpy(event.sent, sent, 4);
@@ -561,7 +639,9 @@ void AvenliBusV4::enqueue_packet_(const uint8_t *p, const uint8_t *sent, bool fr
   event.checksum_ok = checksum_ok ? 1 : 0;
   event.is_poll = poll ? 1 : 0;
   event.patched = patched ? 1 : 0;
-  event.t_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000);
+  const uint64_t now = esp_timer_get_time();
+  const uint32_t age = static_cast<uint32_t>(now) - rx_us;
+  event.t_ms = static_cast<uint32_t>((now - age) / 1000);
   if (xQueueSend(packet_queue_, &event, 0) != pdTRUE) packet_queue_dropped_++;
 }
 
@@ -578,8 +658,10 @@ bool AvenliBusV4::is_poll_(const uint8_t *p) const {
 // ---------------------------------------------------------------------------
 void AvenliBusV4::set_control_state(uint8_t f, bool state) {
   if (f == FN_CONTROL) {
-    if (state && protocol_variant_ == ProtocolVariant::AUTO) {
-      ESP_LOGW(TAG, "HA control unavailable: waiting for protocol detection");
+    expire_feedback_(static_cast<uint32_t>(esp_timer_get_time() / 1000));
+    if (state && (protocol_variant_ == ProtocolVariant::AUTO ||
+                  !have_main_status_ || !have_panel_setpoint_)) {
+      ESP_LOGW(TAG, "HA control unavailable: waiting for fresh panel and mainboard data");
       if (control_switch_ != nullptr) control_switch_->publish_state(false);
       return;
     }
@@ -594,9 +676,10 @@ void AvenliBusV4::set_control_state(uint8_t f, bool state) {
 
   AvenliControlSwitchV4 *sw = f == FN_PUMP ? pump_switch_ : (f == FN_BUBBLES ? bubbles_switch_ : heater_switch_);
   const uint8_t bit = function_to_bit(f);
+  expire_feedback_(static_cast<uint32_t>(esp_timer_get_time() / 1000));
   const bool actual = have_main_status_ && ((main_status_ >> bit) & 1U);
 
-  if (!control_requested_) {
+  if (!control_requested_ || (state && !have_main_status_)) {
     ESP_LOGW(TAG, "%s: slå 'HA-styring aktiv' til først", bit_name(bit));
     if (sw != nullptr) sw->publish_state(actual);
     return;
@@ -622,9 +705,9 @@ void AvenliBusV4::set_control_state(uint8_t f, bool state) {
 }
 
 void AvenliBusV4::set_setpoint_request(float value) {
-  int v = static_cast<int>(value + 0.5f);
-  if (v > max_setpoint_) v = max_setpoint_;
-  if (v < min_setpoint_) v = min_setpoint_;
+  if (!std::isfinite(value)) return;
+  const int v = value > max_setpoint_ ? max_setpoint_ :
+                value < min_setpoint_ ? min_setpoint_ : static_cast<int>(value + 0.5f);
 
   if (!control_requested_) {
     ESP_LOGW(TAG, "Setpunkt: slå 'HA-styring aktiv' til først");
@@ -668,6 +751,8 @@ void AvenliBusV4::handle_toggle_mode_() {
 }
 
 void AvenliBusV4::process_packet_(const PacketEvent &event) {
+  const uint32_t now = static_cast<uint32_t>(esp_timer_get_time() / 1000);
+  if (elapsed_at_least(now, event.t_ms, MAIN_STATUS_TIMEOUT_MS)) return;
   const uint8_t *p = event.packet;
   const bool from_display = event.from_display != 0;
   const bool ok = event.checksum_ok != 0;
@@ -717,9 +802,9 @@ void AvenliBusV4::process_packet_(const PacketEvent &event) {
   }
 
   if (from_display && panel_command_frame(protocol_variant_, p))
-    publish_display_(p);
+    publish_display_(p, event.t_ms);
   else if (!from_display && mainboard_status_frame(protocol_variant_, p))
-    publish_main_(p);
+    publish_main_(p, event.t_ms);
 }
 
 void AvenliBusV4::publish_mainboard_diagnostics_(uint32_t now) {
@@ -789,7 +874,7 @@ void AvenliBusV4::publish_mainboard_diagnostics_(uint32_t now) {
   }
 }
 
-void AvenliBusV4::publish_display_(const uint8_t *p) {
+void AvenliBusV4::publish_display_(const uint8_t *p, uint32_t rx_ms) {
   uint8_t c;
   if (p[1] & DISPLAY_FAHRENHEIT_BIT) {
     if (p[0] < 50 || p[0] > 113) return;
@@ -801,6 +886,8 @@ void AvenliBusV4::publish_display_(const uint8_t *p) {
   const float sp = c;
   {
     display_setpoint_ = c;
+    have_panel_setpoint_ = true;
+    last_panel_setpoint_ms_ = rx_ms;
     if (setpoint_sensor_ != nullptr &&
         (!setpoint_sensor_->has_state() || setpoint_sensor_->state != sp))
       setpoint_sensor_->publish_state(sp);
@@ -811,17 +898,19 @@ void AvenliBusV4::publish_display_(const uint8_t *p) {
   }
 }
 
-void AvenliBusV4::publish_main_(const uint8_t *p) {
+void AvenliBusV4::publish_main_(const uint8_t *p, uint32_t rx_ms) {
   // bit 3 = 1 marks the Fahrenheit telegram. Only the Celsius one is used.
   if ((p[1] & 0x08) != 0) return;
 
   const float t = p[0];
-  if (t >= 1 && t <= 60 && temp_sensor_ != nullptr &&
+  if (t < 1 || t > 60) return;
+  if (temp_sensor_ != nullptr &&
       (!temp_sensor_->has_state() || temp_sensor_->state != t))
     temp_sensor_->publish_state(t);
 
   main_status_ = p[1];
   have_main_status_ = true;
+  last_main_status_ms_ = rx_ms;
 
   const bool bubbles = (p[1] >> BIT_BUBBLES) & 1U;
   const bool pump = (p[1] >> BIT_PUMP) & 1U;
@@ -835,6 +924,26 @@ void AvenliBusV4::publish_main_(const uint8_t *p) {
   if (heater_sensor_ != nullptr &&
       (!heater_sensor_->has_state() || heater_sensor_->state != heater))
     heater_sensor_->publish_state(heater);
+}
+
+void AvenliBusV4::expire_feedback_(uint32_t now_ms) {
+  if (have_main_status_ && elapsed_at_least(now_ms, last_main_status_ms_, MAIN_STATUS_TIMEOUT_MS)) {
+    have_main_status_ = false;
+    main_status_ = 0;
+    // Unknown, not a fabricated OFF measurement. HA must require fresh positive flow feedback.
+    if (temp_sensor_ != nullptr) temp_sensor_->publish_state(NAN);
+    if (pump_sensor_ != nullptr) pump_sensor_->invalidate_state();
+    if (bubbles_sensor_ != nullptr) bubbles_sensor_->invalidate_state();
+    if (heater_sensor_ != nullptr) heater_sensor_->invalidate_state();
+    for (uint8_t i = 0; i < 3; i++) toggle_pending_[i] = false;
+    ESP_LOGW(TAG, "Mainboard feedback expired");
+  }
+  if (have_panel_setpoint_ && elapsed_at_least(now_ms, last_panel_setpoint_ms_, MAIN_STATUS_TIMEOUT_MS)) {
+    have_panel_setpoint_ = false;
+    display_setpoint_ = 0;
+    if (setpoint_sensor_ != nullptr) setpoint_sensor_->publish_state(NAN);
+    ESP_LOGW(TAG, "Panel setpoint expired");
+  }
 }
 
 void AvenliBusV4::loop() {
@@ -854,18 +963,22 @@ void AvenliBusV4::loop() {
   // Diagnostics run on the application loop, never the interrupt/decoder task.
   // Use the same monotonic clock as PacketEvent::t_ms.
   const uint32_t diagnostic_now = static_cast<uint32_t>(esp_timer_get_time() / 1000);
+  expire_feedback_(diagnostic_now);
   if (handled > 1 || diagnostic_now - last_diagnostics_update_ms_ >= 500) {
     last_diagnostics_update_ms_ = diagnostic_now;
     publish_mainboard_diagnostics_(diagnostic_now);
   }
 
   // Fallback reported by the decoder task
-  const uint8_t reason = fallback_reason_;
+  const uint8_t reason = fallback_reason_.exchange(0);
   if (reason != 0) {
-    fallback_reason_ = 0;
-    const char *txt = reason == 1 ? "for mange checksumfejl fra display"
+    const char *txt = reason == 1 ? "gentagne struktur-/checksumfejl fra display"
                       : reason == 2 ? "ingen telegrammer sendt til mainboard i 2 sek."
-                                    : "gentagne kollisioner på mainboard-bussen";
+                                    : reason == 3 ? "gentagne kollisioner på mainboard-bussen"
+                      : reason == 4 ? "tabte bus-edges / overbelastning"
+                      : reason == 5 ? "ingen friske displaytelegrammer"
+                      : reason == 6 ? "ingen frisk mainboard-feedback"
+                                    : "TX timingfejl eller timeout";
     ESP_LOGW(TAG, "FALLBACK til ren gennemkobling: %s", txt);
     for (uint8_t i = 0; i < 3; i++) toggle_pending_[i] = false;
     if (control_switch_ != nullptr) control_switch_->publish_state(false);
@@ -953,6 +1066,13 @@ void AvenliBusV4::log_stats_() {
            static_cast<unsigned>(forwarded_main_edges_),
            static_cast<unsigned>(packet_queue_dropped_), static_cast<unsigned>(changes_logged_));
 
+  ESP_LOGI(TAG, "HEALTH DISP timing=%u timeout=%u resync=%u rapid=%u | MAIN timing=%u timeout=%u resync=%u rapid=%u | TX timing=%u timeout=%u cb_busy=%u | feedback=%s",
+           static_cast<unsigned>(display_.timing_errors), static_cast<unsigned>(display_.rx_timeouts),
+           static_cast<unsigned>(display_.resyncs), static_cast<unsigned>(display_.rapid_edges),
+           static_cast<unsigned>(main_.timing_errors), static_cast<unsigned>(main_.rx_timeouts),
+           static_cast<unsigned>(main_.resyncs), static_cast<unsigned>(main_.rapid_edges),
+           static_cast<unsigned>(tx_timing_errors_), static_cast<unsigned>(tx_timeouts_),
+           static_cast<unsigned>(tx_callback_busy_), have_main_status_ ? "fresh" : "unknown");
   const uint16_t w = override_word_;
   ESP_LOGI(TAG,
            "CTRL %s | tx sent=%u coll=%u busydrop=%u ignored=%u | override mask=%02X val=%02X sp=%d | "

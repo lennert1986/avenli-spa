@@ -1,6 +1,6 @@
 # Avenli & Compatible Spas – ESPHome / Home Assistant Integration
 
-**Version:** 1.9.8 (production-oriented cleanup; E1–E7 display mapping verified on tested alternate unit) · **Status:** experimental hardware integration
+**Version:** 1.9.9 (communication hardening; E1–E7 display mapping verified on tested alternate unit) · **Status:** experimental hardware integration
 
 An ESP32 sits between the original Avenli spa control panel and mainboard. It forwards the manufacturer's proprietary pulse-based communication and exposes temperature, bubble, filtration and heating controls to Home Assistant through ESPHome.
 
@@ -50,13 +50,22 @@ avenli_bus_v4:
 
 Optional raw RX byte sensors are diagnostic values, not verified error codes on every variant. See [protocol notes](docs/PROTOCOL.md). Do not rely on unverified status bits for safety or unattended automation.
 
+## Communication health (V1.9.9)
+
+- Validate both header pulses, alternating edges, short/long LOW widths, inter-bit HIGH widths, and the original checksum. Incomplete frames expire after 4 ms without an edge or 100 ms total. Overflow discards the partial frame and resynchronizes.
+- Decoding uses ISR timestamps and a bounded per-cycle edge budget; rapid-edge capture is limited. Native pass-through still mirrors original traffic, including alarms.
+- HA control requires recent recognized panel and Celsius mainboard data. Two seconds without either, repeated malformed frames or collisions, RX overflow, or a TX timing/timeout failure requests a return to native pass-through. A TX timeout releases the open-drain pin; no fake acknowledgement or automatic re-enable.
+- Actual temperature and pump/bubbles/heater binary feedback becomes unknown after two seconds without a valid Celsius status. The panel setpoint is also invalidated when stale. HA automations must require fresh positive feedback, not infer flow from the command switch alone.
+- `HEALTH` reports timing errors, partial-frame timeouts, capture resyncs, rapid edges, TX timing/timeout errors and busy callbacks every five seconds with debug level 1. `tx sent` means local transmission completed, not an acknowledgement from the mainboard.
+- Timing limits are based on captured telegrams, not an official protocol specification. The software timer and GPIO interrupt bridge remain experimental; an ISR-level watchdog reset cannot be prevented or diagnosed conclusively by these changes alone. Native fault decoding has not been altered. No heater or pump operation is verified by host tests.
+
 ## Mainboard fault diagnostics (V1.9.8)
 
 Optional `mainboard_c_frame`, `mainboard_f_frame` and `mainboard_fault_candidate` text sensors expose original checksum-valid mainboard telegrams in Home Assistant. They work in passive and HA-control modes, independently of temperature/status decoding. On the author's alternate-protocol spa, simultaneous byte 2 = 0x06 matched a real panel E6; 0x00 was observed after it cleared. The user then confirmed that test bytes 1–7 display E1–E7. Optional `mainboard_fault_code` and `mainboard_fault_raw` expose those mappings from real RX frames; values above 7 and other variants remain unknown. Synthetic display tests do not confirm the physical trigger conditions for every fault. Zero is not proof of safe operation. See [fault-code evidence and YAML configuration](docs/ERROR_CODES.md).
 
 ## Upgrading from V1.9.6/V1.9.7
 
-The experimental alarm-generation code, bench firmware and their test documentation have been removed from the current source. Delete `experimental_panel_alarm_test` and any associated template number/button from your ESPHome YAML before compiling V1.9.8. The earlier alarm test is preserved in Git history, not in the current firmware. Mainboard fault detection and optional passive diagnostics are unchanged.
+The experimental alarm-generation code, bench firmware and their test documentation have been removed from the current source. Delete `experimental_panel_alarm_test` and any associated template number/button from your ESPHome YAML before compiling V1.9.9. The earlier alarm test is preserved in Git history, not in the current firmware. Mainboard fault detection and optional passive diagnostics are unchanged.
 
 ## Why ESP8266 is not supported
 
@@ -148,7 +157,7 @@ Use the molded contact numbers, not wire colours or an assumed viewing orientati
 
 ## Installation
 
-The original field-tested source release is V1.9.1. Main now contains V1.9.8 with automatic protocol identification, passive fault decoding and the original bridge/control functions. The current component lives under `components/avenli_bus_v4/`. The V1.9.6 alarm experiment verified E1–E7 display labels on the author's alternate panel. The latest complete firmware build and long-term reliability validation remain outstanding.
+The original field-tested source release is V1.9.1. V1.9.9 adds timing/structure validation, bounded decoding, a TX deadline and communication-loss recovery to the V1.9.8 baseline. The current component lives under `components/avenli_bus_v4/`. The V1.9.6 alarm experiment verified E1–E7 display labels on the author's alternate panel. The latest complete firmware build and long-term reliability validation remain outstanding.
 
 ESPHome can now load the component directly from GitHub:
 
