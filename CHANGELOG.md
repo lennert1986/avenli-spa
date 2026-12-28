@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.9.8 — 2026-12-28 (production-oriented cleanup)
+
+- Remove experimental connected-panel alarm generation, its timer/ISR additions, gate, YAML option and test-specific API from the firmware.
+- Remove temporary isolated bench firmware, its research instructions and UI test controls from the current branch; prior versions remain available in Git history.
+- Keep the verified alternate E1–E7 mainboard decoder, passive fault/temperature/status diagnostics, automatic protocol selection and original control/bridge logic.
+- Simplify ESPHome examples: no research buttons or raw per-byte sensor list by default; optional passive diagnostics remain supported.
+- Retain automated protocol tests for all 256 byte values, expiry, checksums and variant detection. Full build/hardware validation not repeated.
+
 ## 1.9.7 — 2026-12-28 (E1–E7 display labels verified)
 
 - User confirmed that synthetic raw bytes 1–7 display E1–E7 on the tested alternate panel.
