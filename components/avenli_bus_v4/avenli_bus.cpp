@@ -1,6 +1,7 @@
 #include "avenli_bus.h"
 
 #include <cstring>
+#include <cstdio>
 #include "soc/gpio_struct.h"
 #include "esphome/core/log.h"
 #include "esphome/core/hal.h"
@@ -166,12 +167,12 @@ void AvenliBusV4::setup() {
   // Control always starts OFF after boot: pure pass-through.
   if (control_switch_ != nullptr) control_switch_->publish_state(false);
 
-  ESP_LOGI(TAG, "V1.9.3 bridge started: display=GPIO%d main=GPIO%d, control OFF, max setpoint %u C",
+  ESP_LOGI(TAG, "V1.9.4 bridge started: display=GPIO%d main=GPIO%d, control OFF, max setpoint %u C",
            static_cast<int>(display_gpio_), static_cast<int>(main_gpio_), max_setpoint_);
 }
 
 void AvenliBusV4::dump_config() {
-  ESP_LOGCONFIG(TAG, "Avenli bus V4 - bridge V1.9.3 (LOW decoder + HA control, C/F setpoint)");
+  ESP_LOGCONFIG(TAG, "Avenli bus V4 - bridge V1.9.4 (LOW decoder + HA control, C/F setpoint)");
   LOG_PIN("  Display bus: ", display_pin_);
   LOG_PIN("  Mainboard bus: ", main_pin_);
   ESP_LOGCONFIG(TAG, "  Command mode: %s",
@@ -703,10 +704,62 @@ void AvenliBusV4::process_packet_(const PacketEvent &event) {
     if (s != nullptr && (!s->has_state() || s->state != p[i])) s->publish_state(p[i]);
   }
 
+  // Observe original MAIN RX before normal temperature/status classification.
+  // Never apply fault hypotheses to bus transmission or control.
+  if (!from_display) {
+    const bool byte2_changed = mainboard_diagnostics_.observe(p, ok, poll, event.t_ms);
+    if (byte2_changed && (p[2] != 0 || (had_prev && prev[2] != 0))) {
+      ESP_LOGI(TAG, "MAIN diagnostic t=%u %s: %02X %02X %02X %02X (byte2 unmapped)",
+               static_cast<unsigned>(event.t_ms), (p[1] & 0x08) ? "F" : "C",
+               p[0], p[1], p[2], p[3]);
+    }
+  }
+
   if (from_display && panel_command_frame(protocol_variant_, p))
     publish_display_(p);
   else if (!from_display && mainboard_status_frame(protocol_variant_, p))
     publish_main_(p);
+}
+
+void AvenliBusV4::publish_mainboard_diagnostics_(uint32_t now) {
+  mainboard_diagnostics_.expire(now);
+  char value[64];
+  for (uint8_t i = 0; i < 2; i++) {
+    auto *s = mainboard_frame_sensors_[i];
+    if (s == nullptr) continue;
+    const auto &f = mainboard_diagnostics_.frame(i);
+    if (f.valid) {
+      snprintf(value, sizeof(value), "%02X %02X %02X %02X",
+               f.bytes[0], f.bytes[1], f.bytes[2], f.bytes[3]);
+    } else {
+      snprintf(value, sizeof(value), "No recent mainboard data");
+    }
+    if (!s->has_state() || s->state != value) s->publish_state(value);
+  }
+
+  auto *s = mainboard_fault_candidate_sensor_;
+  if (s == nullptr) return;
+  const auto &c = mainboard_diagnostics_.frame(0);
+  const auto &f = mainboard_diagnostics_.frame(1);
+  const int code = mainboard_diagnostics_.matching_byte2();
+  if (code == 0x06) {
+    snprintf(value, sizeof(value), "E6? (0x06, unverified)");
+  } else if (code == 0) {
+    snprintf(value, sizeof(value), "0x00 (no candidate; faults not mapped)");
+  } else if (code >= 0) {
+    snprintf(value, sizeof(value), "0x%02X (unmapped)", static_cast<unsigned>(code));
+  } else if (c.valid && f.valid) {
+    snprintf(value, sizeof(value), "C=0x%02X F=0x%02X (unmapped)", c.bytes[2], f.bytes[2]);
+  } else if (c.valid || f.valid) {
+    snprintf(value, sizeof(value), "%s=0x%02X (other frame missing)",
+             c.valid ? "C" : "F", c.valid ? c.bytes[2] : f.bytes[2]);
+  } else {
+    snprintf(value, sizeof(value), "No recent mainboard data");
+  }
+  if (!s->has_state() || s->state != value) {
+    ESP_LOGI(TAG, "MAIN fault candidate: %s", value);
+    s->publish_state(value);
+  }
 }
 
 void AvenliBusV4::publish_display_(const uint8_t *p) {
@@ -770,6 +823,14 @@ void AvenliBusV4::loop() {
   uint8_t handled = 0;
   while (handled++ < 12 && xQueueReceive(packet_queue_, &event, 0) == pdTRUE)
     process_packet_(event);
+
+  // Diagnostics run on the application loop, never the interrupt/decoder task.
+  // Use the same monotonic clock as PacketEvent::t_ms.
+  const uint32_t diagnostic_now = static_cast<uint32_t>(esp_timer_get_time() / 1000);
+  if (handled > 1 || diagnostic_now - last_diagnostics_update_ms_ >= 500) {
+    last_diagnostics_update_ms_ = diagnostic_now;
+    publish_mainboard_diagnostics_(diagnostic_now);
+  }
 
   // Fallback reported by the decoder task
   const uint8_t reason = fallback_reason_;
