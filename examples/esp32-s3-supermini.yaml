@@ -58,7 +58,7 @@ light:
     pin: 48
     restore_mode: ALWAYS_OFF
 
-# V1.9.2: original transparent bridge + optional Home Assistant control.
+# V1.9.3: original transparent bridge + optional Home Assistant control.
 # HA control always starts disabled on restart.
 avenli_bus_v4:
   display_bus_pin: GPIO4
@@ -70,8 +70,8 @@ avenli_bus_v4:
   min_setpoint: 20
   # Confirmed on the original spa: the panel sends a persistent state.
   command_mode: level
-  # legacy: panel byte2=0x55; alternate: panel byte2=0x00 (experimental)
-  protocol_variant: legacy
+  # Automatically identify 0x55 (legacy) or 0x00 (alternate) panel frames.
+  protocol_variant: auto
 
   control_enabled:
     name: "HA-styring aktiv"
