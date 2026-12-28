@@ -42,7 +42,7 @@ wifi:
 
 captive_portal:
 
-# V1.9.3: original transparent bridge + optional Home Assistant control.
+# V1.9.4: original transparent bridge + optional Home Assistant control.
 # HA control always starts disabled on restart.
 avenli_bus_v4:
   display_bus_pin: GPIO18
@@ -77,6 +77,14 @@ avenli_bus_v4:
     name: "Bobler aktive (mainboard)"
   pump_active:
     name: "Pumpe aktiv (mainboard)"
+
+  # Passive fault diagnostics: byte 2 is not a verified fault code yet.
+  mainboard_fault_candidate:
+    name: "Mainboard fejlkandidat"
+  mainboard_c_frame:
+    name: "Mainboard C telegram"
+  mainboard_f_frame:
+    name: "Mainboard F telegram"
 
   # Optional raw RX bytes (decimal), for protocol research.
   panel_byte0:
