@@ -72,7 +72,10 @@ class AvenliBusV4 : public Component {
   void set_max_setpoint(uint8_t v) { max_setpoint_ = v; }
   void set_min_setpoint(uint8_t v) { min_setpoint_ = v; }
   void set_command_mode(uint8_t v) { command_mode_ = v; }
-  void set_protocol_variant(uint8_t v) { protocol_variant_ = static_cast<ProtocolVariant>(v); }
+  void set_protocol_variant(uint8_t v) {
+    configured_protocol_variant_ = static_cast<ProtocolVariant>(v);
+    protocol_variant_ = configured_protocol_variant_;
+  }
   void set_raw_byte_sensor(uint8_t frame, uint8_t byte, sensor::Sensor *s) {
     if (frame < 3 && byte < 4) raw_byte_sensors_[frame][byte] = s;
   }
@@ -161,7 +164,10 @@ class AvenliBusV4 : public Component {
   uint8_t max_setpoint_{40};
   uint8_t min_setpoint_{20};
   uint8_t command_mode_{COMMAND_MODE_LEVEL};
-  ProtocolVariant protocol_variant_{ProtocolVariant::LEGACY};
+  ProtocolVariant configured_protocol_variant_{ProtocolVariant::AUTO};
+  volatile ProtocolVariant protocol_variant_{ProtocolVariant::AUTO};  // decoder writes once per boot
+  AutoProtocolDetector protocol_detector_{};  // decoder task only
+  bool protocol_detection_logged_{false};     // application loop only
 
   // ---- control state (shared core 0 / core 1) ----
   volatile bool control_requested_{false};  // set by HA
