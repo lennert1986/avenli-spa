@@ -54,14 +54,23 @@ class MainboardDiagnostics {
   Frame frames_[2]{};
 };
 
-// Only confirmed on the author's alternate-protocol spa: 0x06 was E6
-// on the physical panel, 0x00 was observed after the error cleared.
-// Do not extrapolate to other codes or the legacy variant.
+// On the author's alternate-protocol spa, a real E6 was captured and
+// cleared; the user subsequently verified display decoding for bytes 1–7.
+// This confirms panel labels, not the physical trigger conditions of all
+// mainboard faults or any other hardware/legacy variant.
 inline const char *confirmed_fault_code(ProtocolVariant variant, int matching_byte2) {
   if (variant != ProtocolVariant::ALTERNATE) return nullptr;
-  if (matching_byte2 == 0x06) return "E6";
-  if (matching_byte2 == 0x00) return "No reported fault code";
-  return nullptr;
+  switch (matching_byte2) {
+    case 0x00: return "No reported fault code";
+    case 0x01: return "E1";
+    case 0x02: return "E2";
+    case 0x03: return "E3";
+    case 0x04: return "E4";
+    case 0x05: return "E5";
+    case 0x06: return "E6";
+    case 0x07: return "E7";
+    default: return nullptr;
+  }
 }
 
 // Experimental connected-panel test. A single additional nonzero alarm frame
