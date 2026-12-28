@@ -166,17 +166,19 @@ void AvenliBusV4::setup() {
   // Control always starts OFF after boot: pure pass-through.
   if (control_switch_ != nullptr) control_switch_->publish_state(false);
 
-  ESP_LOGI(TAG, "V1.9.1 bridge started: display=GPIO%d main=GPIO%d, control OFF, max setpoint %u C",
+  ESP_LOGI(TAG, "V1.9.2 bridge started: display=GPIO%d main=GPIO%d, control OFF, max setpoint %u C",
            static_cast<int>(display_gpio_), static_cast<int>(main_gpio_), max_setpoint_);
 }
 
 void AvenliBusV4::dump_config() {
-  ESP_LOGCONFIG(TAG, "Avenli bus V4 - bridge V1.9.1 (LOW decoder + HA control, C/F setpoint)");
+  ESP_LOGCONFIG(TAG, "Avenli bus V4 - bridge V1.9.2 (LOW decoder + HA control, C/F setpoint)");
   LOG_PIN("  Display bus: ", display_pin_);
   LOG_PIN("  Mainboard bus: ", main_pin_);
   ESP_LOGCONFIG(TAG, "  Command mode: %s",
                 command_mode_ == COMMAND_MODE_TOGGLE ? "toggle (key press)" : "level (state)");
   ESP_LOGCONFIG(TAG, "  Setpoint range from HA: %u-%u C", min_setpoint_, max_setpoint_);
+  ESP_LOGCONFIG(TAG, "  Protocol variant: %s",
+                protocol_variant_ == ProtocolVariant::ALTERNATE ? "alternate (experimental)" : "legacy");
   ESP_LOGCONFIG(TAG, "  Debug: %u", debug_level_);
 }
 
@@ -376,7 +378,7 @@ void AvenliBusV4::on_display_frame_(const uint8_t *p, bool ok, uint8_t *sent, bo
 
   if (!control_active_) {
     // Pass-through: just track the panel so a later switch-over starts clean.
-    if (p[2] == 0x55) {
+    if (panel_command_frame(protocol_variant_, p)) {
       last_display_byte0_ = p[0];
       last_display_byte1_ = p[1];
       have_last_display_ = true;
@@ -396,7 +398,7 @@ void AvenliBusV4::on_display_frame_(const uint8_t *p, bool ok, uint8_t *sent, bo
 void AvenliBusV4::build_patched_(const uint8_t *in, uint8_t *out) {
   memcpy(out, in, 4);
   // Only the known command telegram is modified. Anything else is forwarded as is.
-  if (in[2] != 0x55) return;
+  if (!panel_command_frame(protocol_variant_, in)) return;
 
   // Panel activity cancels Home Assistant overrides ("last change wins").
   if (have_last_display_) {
@@ -440,7 +442,7 @@ void AvenliBusV4::build_patched_(const uint8_t *in, uint8_t *out) {
     }
   }
 
-  out[3] = static_cast<uint8_t>(out[0] + out[1] + out[2]);
+  out[3] = frame_checksum(out);
 }
 
 // Switch between pass-through and control only while the display bus is idle.
@@ -557,7 +559,7 @@ void AvenliBusV4::enqueue_packet_(const uint8_t *p, const uint8_t *sent, bool fr
 }
 
 bool AvenliBusV4::checksum_(const uint8_t *p) const {
-  return static_cast<uint8_t>(p[0] + p[1] + p[2]) == p[3];
+  return frame_checksum(p) == p[3];
 }
 
 bool AvenliBusV4::is_poll_(const uint8_t *p) const {
@@ -685,9 +687,15 @@ void AvenliBusV4::process_packet_(const PacketEvent &event) {
   if (changed) changes_logged_++;
   log_packet_(event, changed, had_prev ? prev : nullptr);
 
-  if (from_display && p[2] == 0x55)
+  // Raw diagnostics are original RX bytes, not patched TX. Publish only changes.
+  for (uint8_t i = 0; i < 4; i++) {
+    auto *s = raw_byte_sensors_[idx][i];
+    if (s != nullptr && (!s->has_state() || s->state != p[i])) s->publish_state(p[i]);
+  }
+
+  if (from_display && panel_command_frame(protocol_variant_, p))
     publish_display_(p);
-  else if (!from_display && p[2] == 0x00)
+  else if (!from_display && mainboard_status_frame(protocol_variant_, p))
     publish_main_(p);
 }
 
