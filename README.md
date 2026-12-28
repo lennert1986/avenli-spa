@@ -1,6 +1,6 @@
 # Avenli & Compatible Spas – ESPHome / Home Assistant Integration
 
-**Version:** 1.9.11-RMT (experimental hardware TX branch; E1–E7 display mapping verified on tested alternate unit) · **Status:** experimental hardware integration
+**Version:** 1.9.12-RMT (experimental hardware TX branch; E1–E7 display mapping verified on tested alternate unit) · **Status:** experimental hardware integration
 
 An ESP32 sits between the original Avenli spa control panel and mainboard. It forwards the manufacturer's proprietary pulse-based communication and exposes temperature, bubble, filtration and heating controls to Home Assistant through ESPHome.
 
@@ -50,9 +50,9 @@ avenli_bus_v4:
 
 Optional raw RX byte sensors are diagnostic values, not verified error codes on every variant. See [protocol notes](docs/PROTOCOL.md). Do not rely on unverified status bits for safety or unattended automation.
 
-## Experimental hardware sender (V1.9.11-RMT)
+## Experimental hardware sender (V1.9.12-RMT)
 
-Only use the `v1.9.11-rmt` branch to compile this prototype. The main branch retains V1.9.10. The entire 4-byte waveform plus header is pre-encoded into 33 RMT symbols, with a single finite transmission; no FreeRTOS timer is required per pulse. The GPIO matrix returns to the original software output after each transmission. During TX a separate edge capture checks physical readback, not acknowledgement by the mainboard. A collision, timing mismatch, driver fault or timeout detaches RMT immediately in the decoder task and prevents re-use until restart; the native bridge resumes. RMT initialization failure also leaves native pass-through only.
+Only use the `v1.9.11-rmt` branch to compile this prototype. The main branch retains V1.9.10. The entire 4-byte waveform plus header is pre-encoded into 33 RMT symbols, with a single finite transmission; no FreeRTOS timer is required per pulse. The GPIO matrix returns to the original software output after each transmission. During TX a separate edge capture checks physical readback, not acknowledgement by the mainboard. A collision, timing mismatch, driver fault or timeout detaches RMT immediately in the decoder task and prevents re-use until restart; the native bridge resumes. RMT initialization failure also leaves native pass-through only. V1.9.12-RMT logs `RMTINIT` with the exact failing stage, ESP error and GPIO pad state after API reconnect; it explicitly verifies the open-drain pad after driver allocation.
 
 This branch is experimental. Verify idle level, open-drain electrical behavior, logic analyzer pulse/timing measurements and mainboard feedback on isolated hardware before enabling connected control. Do not bypass mainboard safety protections. It is not a solution to an independently occurring ESP32 watchdog or power reset.
 

@@ -214,6 +214,16 @@ class AvenliBusV4 : public Component {
   rmt_encoder_handle_t tx_encoder_{nullptr};
   std::atomic<bool> tx_rmt_ready_{false};
   uint32_t tx_rmt_signal_{0};
+  // Persist boot diagnostics; API logging often connects after setup().
+  const char *tx_rmt_init_stage_{"not_started"};
+  int32_t tx_rmt_init_error_{0};
+  uint32_t tx_rmt_init_signal_{0};
+  uint8_t tx_rmt_init_od_{0};
+  uint8_t tx_rmt_init_ie_{0};
+  uint8_t tx_rmt_init_oe_{0};
+  uint8_t tx_rmt_before_od_{0};
+  uint8_t tx_rmt_before_ie_{0};
+  void log_rmt_init_();
   TxWireSymbol tx_wire_[RMT_FRAME_SYMBOLS]{};
   rmt_symbol_word_t tx_symbols_[RMT_FRAME_SYMBOLS]{};
   struct TxReadbackEdge { uint32_t t_us; uint8_t level; };

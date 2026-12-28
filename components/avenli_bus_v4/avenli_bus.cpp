@@ -166,12 +166,12 @@ void AvenliBusV4::setup() {
   // Control always starts OFF after boot: pure pass-through.
   if (control_switch_ != nullptr) control_switch_->publish_state(false);
 
-  ESP_LOGI(TAG, "V1.9.11-RMT bridge started: display=GPIO%d main=GPIO%d, control OFF, max setpoint %u C",
+  ESP_LOGI(TAG, "V1.9.12-RMT bridge started: display=GPIO%d main=GPIO%d, control OFF, max setpoint %u C",
            static_cast<int>(display_gpio_), static_cast<int>(main_gpio_), max_setpoint_);
 }
 
 void AvenliBusV4::dump_config() {
-  ESP_LOGCONFIG(TAG, "Avenli bus V4 - bridge V1.9.11-RMT (LOW decoder + HA control, C/F setpoint)");
+  ESP_LOGCONFIG(TAG, "Avenli bus V4 - bridge V1.9.12-RMT (LOW decoder + HA control, C/F setpoint)");
   LOG_PIN("  Display bus: ", display_pin_);
   LOG_PIN("  Mainboard bus: ", main_pin_);
   ESP_LOGCONFIG(TAG, "  Command mode: %s",
@@ -562,56 +562,116 @@ void AvenliBusV4::disconnect_rmt_() {
   esp_rom_gpio_connect_out_signal(main_gpio_, SIG_GPIO_OUT_IDX, false, false);
 }
 
+void AvenliBusV4::log_rmt_init_() {
+  ESP_LOGI(TAG, "RMTINIT stage=%s err=%d(%s) signal=%u od=%u ie=%u oe=%u before_od=%u before_ie=%u",
+           tx_rmt_init_stage_, static_cast<int>(tx_rmt_init_error_),
+           esp_err_to_name(static_cast<esp_err_t>(tx_rmt_init_error_)),
+           static_cast<unsigned>(tx_rmt_init_signal_), static_cast<unsigned>(tx_rmt_init_od_),
+           static_cast<unsigned>(tx_rmt_init_ie_), static_cast<unsigned>(tx_rmt_init_oe_),
+           static_cast<unsigned>(tx_rmt_before_od_), static_cast<unsigned>(tx_rmt_before_ie_));
+}
+
 bool AvenliBusV4::setup_rmt_() {
   static_assert(SOC_RMT_MEM_WORDS_PER_CHANNEL >= RMT_FRAME_SYMBOLS + 1,
                 "Entire telegram and EOF must fit in one hardware RMT block");
+  // Regardless of the failure stage, return to the original GPIO route.
+  // Never authorize HA control unless the actual hardware pad is verified.
+  auto fail = [&](const char *stage, esp_err_t error) {
+    tx_rmt_init_stage_ = stage;
+    tx_rmt_init_error_ = static_cast<int32_t>(error);
+    disconnect_rmt_();
+    gpio_set_direction(main_gpio_, GPIO_MODE_INPUT_OUTPUT_OD);
+    gpio_set_pull_mode(main_gpio_, GPIO_FLOATING);
+    // No transaction has been queued during setup. Free failed allocations
+    // while the GPIO bridge owns the wire (do not starve the RGB LED).
+    if (tx_encoder_ != nullptr) {
+      rmt_del_encoder(tx_encoder_);
+      tx_encoder_ = nullptr;
+    }
+    if (tx_rmt_ != nullptr) {
+      rmt_del_channel(tx_rmt_);
+      tx_rmt_ = nullptr;
+      // RMT teardown can reset/disconnect its GPIO; explicitly restore it.
+      disconnect_rmt_();
+      gpio_set_direction(main_gpio_, GPIO_MODE_INPUT_OUTPUT_OD);
+      gpio_set_pull_mode(main_gpio_, GPIO_FLOATING);
+    }
+    log_rmt_init_();
+    return false;
+  };
   rmt_tx_channel_config_t cfg{};
   cfg.gpio_num = main_gpio_;
   cfg.clk_src = RMT_CLK_SRC_DEFAULT;
   cfg.resolution_hz = 1000000;
   cfg.mem_block_symbols = SOC_RMT_MEM_WORDS_PER_CHANNEL;
   cfg.trans_queue_depth = 1;
-  // RMT default initial level is zero. Invert so zero means released HIGH.
-  cfg.flags.invert_out = true;
+  cfg.flags.invert_out = true; // default peripheral idle zero => wire released
 #if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(6, 0, 0)
   cfg.flags.io_loop_back = true;
   cfg.flags.io_od_mode = true;
 #else
-  // IDF 6 removed these RMT flags; explicitly set the pad before connecting.
-  if (gpio_od_enable(main_gpio_) != ESP_OK || gpio_input_enable(main_gpio_) != ESP_OK)
-    return false;
+  // IDF 6 makes pad configuration the application's responsibility.
+  esp_err_t pre = gpio_od_enable(main_gpio_);
+  if (pre != ESP_OK) return fail("pre_open_drain", pre);
+  pre = gpio_input_enable(main_gpio_);
+  if (pre != ESP_OK) return fail("pre_input", pre);
 #endif
   const esp_err_t channel_result = rmt_new_tx_channel(&cfg, &tx_rmt_);
-  gpio_io_config_t io{};
-  const esp_err_t io_result = channel_result == ESP_OK ? gpio_get_io_config(main_gpio_, &io) : channel_result;
+  if (channel_result != ESP_OK) return fail("channel_allocate", channel_result);
+
   // The RMT driver connected its signal while creating the channel.
-  // Immediately restore the normal GPIO bridge before starting interrupts.
+  // Capture the route, immediately disconnect it, and restore the GPIO pad.
+  // A driver may configure the IO itself, so the first OD/IE snapshot is
+  // diagnostic only; enforce and verify those settings after configuration.
+  gpio_io_config_t before{};
+  const esp_err_t before_result = gpio_get_io_config(main_gpio_, &before);
+  tx_rmt_init_signal_ = before.sig_out;
+  tx_rmt_before_od_ = before.od;
+  tx_rmt_before_ie_ = before.ie;
   disconnect_rmt_();
-  gpio_set_direction(main_gpio_, GPIO_MODE_INPUT_OUTPUT_OD);
-  gpio_set_pull_mode(main_gpio_, GPIO_FLOATING);
-  if (channel_result != ESP_OK || io_result != ESP_OK ||
-      io.sig_out == SIG_GPIO_OUT_IDX || !io.od || !io.ie) {
-    ESP_LOGW(TAG, "RMT setup failed: channel=%d io=%d signal=%u od=%u ie=%u",
-             static_cast<int>(channel_result), static_cast<int>(io_result),
-             static_cast<unsigned>(io.sig_out), static_cast<unsigned>(io.od),
-             static_cast<unsigned>(io.ie));
-    return false;
-  }
-  tx_rmt_signal_ = io.sig_out;
+  if (before_result != ESP_OK) return fail("read_route", before_result);
+  if (before.sig_out == SIG_GPIO_OUT_IDX) return fail("no_rmt_route", ESP_ERR_INVALID_STATE);
+  tx_rmt_signal_ = before.sig_out;
+
+  // gpio_set_direction() is used only while the normal GPIO route owns the
+  // wire; its output-enable routine resets the peripheral matrix route.
+  esp_err_t pad = gpio_set_direction(main_gpio_, GPIO_MODE_INPUT_OUTPUT_OD);
+  if (pad != ESP_OK) return fail("pad_direction", pad);
+  pad = gpio_set_pull_mode(main_gpio_, GPIO_FLOATING);
+  if (pad != ESP_OK) return fail("pad_pull", pad);
+
+  // Recheck the passive pad and then the intended RMT route. Do not send a
+  // pulse: RMT zero/idle is inverted, so it remains released.
+  gpio_io_config_t passive{};
+  const esp_err_t passive_result = gpio_get_io_config(main_gpio_, &passive);
+  tx_rmt_init_od_ = passive.od;
+  tx_rmt_init_ie_ = passive.ie;
+  tx_rmt_init_oe_ = passive.oe;
+  if (passive_result != ESP_OK) return fail("read_passive_pad", passive_result);
+  if (!passive.od || !passive.ie || !passive.oe) return fail("passive_pad_check", ESP_ERR_INVALID_STATE);
+  // No gpio_set_direction() while the peripheral is routed; it would
+  // silently reset the matrix back to ordinary GPIO.
+  esp_rom_gpio_connect_out_signal(main_gpio_, tx_rmt_signal_, true, false);
+  gpio_io_config_t routed{};
+  const esp_err_t routed_result = gpio_get_io_config(main_gpio_, &routed);
+  tx_rmt_init_od_ = routed.od;
+  tx_rmt_init_ie_ = routed.ie;
+  tx_rmt_init_oe_ = routed.oe;
+  disconnect_rmt_();
+  if (routed_result != ESP_OK) return fail("read_rmt_pad", routed_result);
+  if (!routed.od || !routed.ie || routed.sig_out != tx_rmt_signal_)
+    return fail("rmt_pad_check", ESP_ERR_INVALID_STATE);
+
   rmt_copy_encoder_config_t encoder_config{};
   const esp_err_t encoder_result = rmt_new_copy_encoder(&encoder_config, &tx_encoder_);
-  if (encoder_result != ESP_OK) {
-    ESP_LOGW(TAG, "RMT encoder setup failed: %d", static_cast<int>(encoder_result));
-    return false;
-  }
+  if (encoder_result != ESP_OK) return fail("encoder_allocate", encoder_result);
   const esp_err_t enable_result = rmt_enable(tx_rmt_);
-  if (enable_result != ESP_OK) {
-    ESP_LOGW(TAG, "RMT enable failed: %d", static_cast<int>(enable_result));
-    return false;
-  }
-  // Enabling the channel must not change the passive route.
+  if (enable_result != ESP_OK) return fail("channel_enable", enable_result);
   disconnect_rmt_();
+  tx_rmt_init_stage_ = "ready";
+  tx_rmt_init_error_ = ESP_OK;
   tx_rmt_ready_.store(true);
+  log_rmt_init_();
   return true;
 }
 
@@ -761,6 +821,7 @@ void AvenliBusV4::set_control_state(uint8_t f, bool state) {
     expire_feedback_(static_cast<uint32_t>(esp_timer_get_time() / 1000));
     if (state && !tx_rmt_ready_.load()) {
       ESP_LOGW(TAG, "HA control unavailable: RMT not ready (pass-through retained)");
+      log_rmt_init_();
       if (control_switch_ != nullptr) control_switch_->publish_state(false);
       return;
     }
@@ -1191,6 +1252,7 @@ void AvenliBusV4::log_stats_() {
            static_cast<unsigned>(tx_timing_errors_), static_cast<unsigned>(tx_timeouts_),
            static_cast<unsigned>(tx_readback_count_.load()), have_main_status_ ? "fresh" : "unknown",
            reset_name_(esp_reset_reason()), static_cast<int>(esp_reset_reason()));
+  if (!tx_rmt_ready_.load()) log_rmt_init_();
   const uint16_t w = override_word_;
   ESP_LOGI(TAG,
            "CTRL %s | tx sent=%u coll=%u busydrop=%u ignored=%u | override mask=%02X val=%02X sp=%d | "

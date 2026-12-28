@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.9.12-RMT — 2026-12-28 (experimental initialization diagnostics)
+
+- Persist exact RMT initialization stage, ESP error, GPIO matrix signal and pad input/open-drain state in periodic logs and denied HA-control requests.
+- Separate detection of the allocated RMT matrix route from explicit GPIO pad configuration. Verify both the passive pad and routed open-drain input state before enabling control. Failed setup retains the original native bridge.
+- Host/compile checks do not prove physical timing or actual cause of a field initialization failure.
+
 ## 1.9.11-RMT — 2026-12-28 (experimental hardware TX branch)
 
 - Replace chained per-pulse software timer callbacks with an ESP-IDF RMT hardware transaction containing all 33 symbols. The open-drain pin is inverted so hardware idle/EOT zero releases the bus.
