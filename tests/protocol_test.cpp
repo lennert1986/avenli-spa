@@ -1,4 +1,6 @@
 #include <cassert>
+#include <cstring>
+#include "../examples/display-bench.h"
 #include "../components/avenli_bus_v4/protocol.h"
 using namespace esphome::avenli_bus_v4;
 int main() {
@@ -68,6 +70,32 @@ int main() {
   assert(diagnostics.matching_byte2() == 0);
   diagnostics.expire(5000);
   assert(diagnostics.matching_byte2() == -1);
+  assert(std::strcmp(confirmed_fault_code(ProtocolVariant::ALTERNATE, 6), "E6") == 0);
+  assert(std::strcmp(confirmed_fault_code(ProtocolVariant::ALTERNATE, 0),
+                     "No reported fault code") == 0);
+  assert(confirmed_fault_code(ProtocolVariant::LEGACY, 6) == nullptr);
+  assert(confirmed_fault_code(ProtocolVariant::AUTO, 6) == nullptr);
+  assert(confirmed_fault_code(ProtocolVariant::ALTERNATE, 3) == nullptr);
+  assert(confirmed_fault_code(ProtocolVariant::ALTERNATE, -1) == nullptr);
+  for (int value = 0; value < 256; value++) {
+    for (bool fahrenheit : {false, true}) {
+      auto frame = avenli_display_bench::make_frame(static_cast<uint8_t>(value), fahrenheit);
+      assert(frame[0] == (fahrenheit ? 0x38 : 0x0E));
+      assert(frame[1] == (fahrenheit ? 0x98 : 0x90));
+      assert((frame[1] & 0x07) == 0);
+      assert(frame[2] == value && frame_checksum(frame.data()) == frame[3]);
+      auto waveform = avenli_display_bench::waveform(frame);
+      assert(waveform.size() == 66 && waveform[0] < 0 && waveform[1] > 0);
+      assert(!avenli_display_bench::valid_panel_request(waveform));  // ignore own simulated replies
+    }
+  }
+  std::array<uint8_t, 4> request{{0x26, 0x00, 0x00, 0x26}};
+  auto request_wave = avenli_display_bench::waveform(request);
+  assert(avenli_display_bench::valid_panel_request(request_wave));
+  for (auto &pulse : request_wave) pulse = -pulse;  // inverted receive
+  assert(avenli_display_bench::valid_panel_request(request_wave));
+  request[3] = 0;
+  assert(!avenli_display_bench::valid_panel_request(avenli_display_bench::waveform(request)));
   uint8_t patched[] = {0x25,0x06,0x00,0};
   patched[3] = frame_checksum(patched);
   assert(patched[2] == alternate[2] && patched[3] == 0x2B);
