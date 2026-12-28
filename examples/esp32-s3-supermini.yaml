@@ -6,6 +6,7 @@
 
 # Board: TENSTAR ROBOT ESP32-S3 SuperMini
 # ESP32-S3 GPIO4 = display, GPIO5 = mainboard, GPIO48 = onboard WS2812B
+# Definition: definitions/boards/tenstar_robot_esp32_s3_supermini/manifest.yaml
 
 esphome:
   name: spabad
@@ -49,13 +50,13 @@ psram:
 
 light:
   - platform: esp32_rmt_led_strip
-    name: WS2812B Light
     id: status_light
+    internal: true
     channel_colors: GRB
     chipset: WS2812
     num_leds: 1
     pin: 48
-    restore_mode: ALWAYS_ON
+    restore_mode: ALWAYS_OFF
 
 # V1.9.1: original transparent bridge + optional Home Assistant control.
 # HA control always starts disabled on restart.
@@ -64,8 +65,10 @@ avenli_bus_v4:
   mainboard_bus_pin: GPIO5
   debug_level: 2
 
+  # Limit HA requests; firmware also enforces an absolute ceiling of 42 C.
   max_setpoint: 40
   min_setpoint: 20
+  # Confirmed on the original spa: the panel sends a persistent state.
   command_mode: level
 
   control_enabled:
@@ -103,3 +106,20 @@ button:
       - lambda: |-
           id(marker_no) += 1;
           ESP_LOGI("MARKER", "========== MARKØR %d ==========", id(marker_no));
+
+sensor:
+  - platform: internal_temperature
+    name: "CPU-temperatur"
+    update_interval: 60s
+    accuracy_decimals: 1
+    entity_category: diagnostic
+
+  - platform: wifi_signal
+    name: "WiFi signalstyrke"
+    update_interval: 60s
+    entity_category: diagnostic
+
+  - platform: uptime
+    name: "Driftstid"
+    update_interval: 60s
+    entity_category: diagnostic
