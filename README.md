@@ -1,6 +1,6 @@
 # Avenli & Compatible Spas – ESPHome / Home Assistant Integration
 
-**Version:** 1.9.1 (working field installation) · **Status:** experimental hardware integration
+**Version:** 1.9.2 (experimental alternate protocol; legacy V1.9.1 field-tested) · **Status:** experimental hardware integration
 
 An ESP32 sits between the original Avenli spa control panel and mainboard. It forwards the manufacturer's proprietary pulse-based communication and exposes temperature, bubble, filtration and heating controls to Home Assistant through ESPHome.
 
@@ -30,9 +30,24 @@ Not all mainboard status bits or fault codes are known. Status mappings for pump
 | CosySpa | Candidate — untested |
 | Seizeen | Candidate — untested |
 
-Several brands appear to use similar control panels or possibly share an OEM platform. Identical appearance does not establish electrical or protocol compatibility. Only the author's Avenli installation has been field-tested so far.
+Several brands appear to use similar control panels or possibly share an OEM platform. Identical appearance does not establish electrical or protocol compatibility. The author's original Avenli installation is field-tested; a second Avenli pump has been captured with a different byte 2 and is pending validation.
 
 Own one of these spas? Help us identify compatible models by submitting model numbers, panel photos and protocol observations. See the [compatibility tracker and validation checklist](docs/COMPATIBILITY.md).
+
+## Protocol variants (V1.9.2)
+
+The second Avenli pump sends panel byte 2 = `0x00` rather than `0x55`. Select the variant explicitly in your YAML:
+
+```yaml
+avenli_bus_v4:
+  # ... existing pins and entities ...
+  protocol_variant: alternate
+```
+
+- `legacy` (default): original V1.9.1 packet filters; existing configurations retain their behavior.
+- `alternate`: observed panel byte 2 = 0x00; mainboard byte 2 may vary. Celsius setpoint/status decoding and command mapping need supervised hardware validation. C/F interpretation follows the legacy hypothesis until verified.
+
+The optional raw RX byte sensors in the examples are diagnostic values, not verified error codes. See [protocol notes](docs/PROTOCOL.md). Do not rely on unverified status bits for safety or unattended automation.
 
 ## Why ESP8266 is not supported
 
@@ -124,7 +139,7 @@ Use the molded contact numbers, not wire colours or an assumed viewing orientati
 
 ## Installation
 
-The verified source release is V1.9.1. Use the complete `avenli-spa-V1.9.1.zip` source distribution for the ESPHome component and example YAML. The original V1.9.1 implementation is published under `components/avenli_bus_v4/`. All three component source files have been verified against the field-tested archive using matching Git blob hashes. **GitHub-source compilation and hardware validation have not yet been rerun.**
+The field-tested source release is V1.9.1; main now contains experimental V1.9.2. Use the complete `avenli-spa-V1.9.1.zip` source distribution for the ESPHome component and example YAML. The current component is published under `components/avenli_bus_v4/`. The original V1.9.1 source was verified against the field-tested archive before the V1.9.2 changes. **GitHub-source compilation and hardware validation have not yet been rerun.**
 
 ESPHome can now load the component directly from GitHub:
 
