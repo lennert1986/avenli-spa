@@ -38,7 +38,7 @@ The manufacturer-issued manuals for [Avenli SPA3, page 18](https://www.manualsli
 
 Bytes 1–7 were verified on the tested alternate panel. The E2/E7 meanings are model-dependent and are not confirmed as physical fault triggers on this unit. Never intentionally cause a real temperature, flow or dry-run fault to test this table.
 
-## Live diagnostics (V1.9.7)
+## Live diagnostics (V1.9.8)
 
 Under the existing `avenli_bus_v4:` configuration:
 
@@ -57,6 +57,6 @@ Under the existing `avenli_bus_v4:` configuration:
 
 All are passive. Original checksum-valid mainboard RX frames are observed independently of normal status parsing. C/F classes follow byte 1 bit 3 and expire after five seconds. The raw numeric sensor reports byte 2 only when both recent frame classes agree; otherwise it is unavailable (NaN). The text fault code reports E1–E7 or no reported fault code for the tested alternate protocol mapping; raw values above 7, unverified protocols and missing/mismatched data are explicitly unknown. Real mainboard fault sensors are not populated by synthetic display test frames. The existing candidate sensor remains diagnostic. No native protection, bus transmission, command or heating logic is changed. These diagnostics are not a safety controller.
 
-## Isolated display-only tests
+## Production configuration
 
-See [display bench](DISPLAY_BENCH.md) and [separate ESPHome firmware](../examples/display-bench.yaml). Never use it on an assembled or operating spa. No mainboard, pump, heater or other power equipment may be connected. Actual display outcomes must be recorded before extending the receiver's mapping beyond the verified range. After the test, set `experimental_panel_alarm_test: false` in the normal configuration.
+The temporary alarm-generation and display-test firmware were removed in V1.9.8 after the user confirmed E1–E7. Remove the obsolete `experimental_panel_alarm_test` field and its test template number/button from old YAML configurations. Actual panel test results remain documented above and in Git history; current firmware only observes original mainboard frames. Do not induce real faults to extend the mapping.
