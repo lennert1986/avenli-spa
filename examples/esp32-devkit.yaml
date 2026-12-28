@@ -42,7 +42,7 @@ wifi:
 
 captive_portal:
 
-# V1.9.1: original transparent bridge + optional Home Assistant control.
+# V1.9.2: original transparent bridge + optional Home Assistant control.
 # HA control always starts disabled on restart.
 avenli_bus_v4:
   display_bus_pin: GPIO18
@@ -52,6 +52,8 @@ avenli_bus_v4:
   max_setpoint: 40
   min_setpoint: 20
   command_mode: level
+  # legacy: panel byte2=0x55; alternate: panel byte2=0x00 (experimental)
+  protocol_variant: legacy
 
   control_enabled:
     name: "HA-styring aktiv"
@@ -75,6 +77,32 @@ avenli_bus_v4:
     name: "Bobler aktive (mainboard)"
   pump_active:
     name: "Pumpe aktiv (mainboard)"
+
+  # Optional raw RX bytes (decimal), for protocol research.
+  panel_byte0:
+    name: "Panel Byte 0"
+  panel_byte1:
+    name: "Panel Byte 1"
+  panel_byte2:
+    name: "Panel Byte 2"
+  panel_byte3:
+    name: "Panel Byte 3"
+  main_c_byte0:
+    name: "Mainboard C Byte 0"
+  main_c_byte1:
+    name: "Mainboard C Byte 1"
+  main_c_byte2:
+    name: "Mainboard C Byte 2"
+  main_c_byte3:
+    name: "Mainboard C Byte 3"
+  main_f_byte0:
+    name: "Mainboard F Byte 0"
+  main_f_byte1:
+    name: "Mainboard F Byte 1"
+  main_f_byte2:
+    name: "Mainboard F Byte 2"
+  main_f_byte3:
+    name: "Mainboard F Byte 3"
 
 globals:
   - id: marker_no
