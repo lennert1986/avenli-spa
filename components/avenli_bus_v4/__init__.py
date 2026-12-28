@@ -43,7 +43,7 @@ CONF_SETPOINT_CONTROL = "setpoint_control"
 FN_PUMP, FN_BUBBLES, FN_HEATER, FN_CONTROL = 0, 1, 2, 10
 
 COMMAND_MODES = {"level": 0, "toggle": 1}
-PROTOCOL_VARIANTS = {"legacy": 0, "alternate": 1}
+PROTOCOL_VARIANTS = {"legacy": 0, "alternate": 1, "auto": 2}
 RAW_FRAMES = ("panel", "main_c", "main_f")
 RAW_BYTE_FIELDS = {
     cv.Optional(f"{prefix}_byte{i}"): sensor.sensor_schema(
@@ -74,7 +74,7 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_MAX_SETPOINT, default=40): cv.int_range(min=20, max=42),
             cv.Optional(CONF_MIN_SETPOINT, default=20): cv.int_range(min=10, max=42),
             cv.Optional(CONF_COMMAND_MODE, default="level"): cv.enum(COMMAND_MODES, lower=True),
-            cv.Optional(CONF_PROTOCOL_VARIANT, default="legacy"): cv.enum(PROTOCOL_VARIANTS, lower=True),
+            cv.Optional(CONF_PROTOCOL_VARIANT, default="auto"): cv.enum(PROTOCOL_VARIANTS, lower=True),
             **RAW_BYTE_FIELDS,
             cv.Optional(CONF_CURRENT_TEMPERATURE): sensor.sensor_schema(
                 unit_of_measurement=UNIT_CELSIUS,
