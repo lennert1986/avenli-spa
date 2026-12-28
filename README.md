@@ -1,6 +1,6 @@
 # Avenli & Compatible Spas – ESPHome / Home Assistant Integration
 
-**Version:** 1.9.5 (E6 observed on alternate protocol; legacy V1.9.1 field-tested) · **Status:** experimental hardware integration
+**Version:** 1.9.6 (optional experimental single-frame panel alarm test; legacy V1.9.1 field-tested) · **Status:** experimental hardware integration
 
 An ESP32 sits between the original Avenli spa control panel and mainboard. It forwards the manufacturer's proprietary pulse-based communication and exposes temperature, bubble, filtration and heating controls to Home Assistant through ESPHome.
 
@@ -53,6 +53,10 @@ The optional raw RX byte sensors in the examples are diagnostic values, not veri
 ## Mainboard fault diagnostics (V1.9.5)
 
 Optional `mainboard_c_frame`, `mainboard_f_frame` and `mainboard_fault_candidate` text sensors expose original checksum-valid mainboard telegrams in Home Assistant. They work in passive and HA-control modes, independently of temperature/status decoding. On the author's alternate-protocol spa, simultaneous byte 2 = 0x06 matched panel E6; 0x00 was observed after it cleared. Optional `mainboard_fault_code` and `mainboard_fault_raw` expose these observations; other mappings remain unknown. Zero is not proof of safe operation. A [separate isolated-panel bench tester](examples/display-bench.yaml) can exercise raw values without any connection to a spa mainboard. See [fault research and YAML configuration](docs/ERROR_CODES.md).
+
+## Optional connected-panel test (V1.9.6)
+
+See [experimental panel alarm test](docs/PANEL_ALARM_TEST.md). Disabled by default. It attempts one additional nonzero alarm telegram only in the known idle timing window of the tested alternate model; genuine mainboard data is never rewritten. The isolated bench tester is still the preferred method. Hardware validation and the earlier watchdog investigation are outstanding.
 
 ## Why ESP8266 is not supported
 
