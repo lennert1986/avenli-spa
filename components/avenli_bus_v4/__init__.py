@@ -1,7 +1,7 @@
 import esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome import pins
-from esphome.components import sensor, binary_sensor, switch, number
+from esphome.components import sensor, binary_sensor, switch, number, text_sensor
 from esphome.const import (
     CONF_ID,
     DEVICE_CLASS_TEMPERATURE,
@@ -11,7 +11,7 @@ from esphome.const import (
     ENTITY_CATEGORY_DIAGNOSTIC,
 )
 
-AUTO_LOAD = ["sensor", "binary_sensor", "switch", "number"]
+AUTO_LOAD = ["sensor", "binary_sensor", "switch", "number", "text_sensor"]
 MULTI_CONF = False
 
 avenli_ns = cg.esphome_ns.namespace("avenli_bus_v4")
@@ -39,6 +39,8 @@ CONF_BUBBLES_CONTROL = "bubbles_control"
 CONF_HEATER_CONTROL = "heater_control"
 CONF_CONTROL_ENABLED = "control_enabled"
 CONF_SETPOINT_CONTROL = "setpoint_control"
+CONF_MAINBOARD_FAULT_CANDIDATE = "mainboard_fault_candidate"
+MAINBOARD_FRAME_FIELDS = ("mainboard_c_frame", "mainboard_f_frame")
 
 FN_PUMP, FN_BUBBLES, FN_HEATER, FN_CONTROL = 0, 1, 2, 10
 
@@ -76,6 +78,16 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_COMMAND_MODE, default="level"): cv.enum(COMMAND_MODES, lower=True),
             cv.Optional(CONF_PROTOCOL_VARIANT, default="auto"): cv.enum(PROTOCOL_VARIANTS, lower=True),
             **RAW_BYTE_FIELDS,
+            **{
+                cv.Optional(key): text_sensor.text_sensor_schema(
+                    entity_category=ENTITY_CATEGORY_DIAGNOSTIC
+                )
+                for key in MAINBOARD_FRAME_FIELDS
+            },
+            cv.Optional(CONF_MAINBOARD_FAULT_CANDIDATE): text_sensor.text_sensor_schema(
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+                icon="mdi:alert-circle-outline",
+            ),
             cv.Optional(CONF_CURRENT_TEMPERATURE): sensor.sensor_schema(
                 unit_of_measurement=UNIT_CELSIUS,
                 accuracy_decimals=0,
@@ -128,6 +140,14 @@ async def to_code(config):
             if key in config:
                 s = await sensor.new_sensor(config[key])
                 cg.add(var.set_raw_byte_sensor(frame, i, s))
+
+    for index, key in enumerate(MAINBOARD_FRAME_FIELDS):
+        if key in config:
+            s = await text_sensor.new_text_sensor(config[key])
+            cg.add(var.set_mainboard_frame_sensor(index, s))
+    if CONF_MAINBOARD_FAULT_CANDIDATE in config:
+        s = await text_sensor.new_text_sensor(config[CONF_MAINBOARD_FAULT_CANDIDATE])
+        cg.add(var.set_mainboard_fault_candidate_sensor(s))
 
     if CONF_CURRENT_TEMPERATURE in config:
         s = await sensor.new_sensor(config[CONF_CURRENT_TEMPERATURE])
