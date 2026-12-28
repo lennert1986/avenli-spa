@@ -5,6 +5,7 @@ Compatibility is tracked per model and hardware revision, not per brand. Similar
 | Brand | Model / revision | Status | Evidence |
 | --- | --- | --- | --- |
 | Avenli | Project author's spa (model number pending) | Field-tested | V1.9.1 on ESP32-S3 SuperMini; some status bits and fault codes remain unknown |
+| Avenli | Second pump (model / revision pending) | Partial — alternate protocol | Valid RX frames, panel byte 2 = 0x00; mainboard byte 2 = 0x00/0x06. V1.9.2 alternate profile pending field validation. |
 | Jilong | Pending | Candidate — untested | Possible shared platform |
 | JLeisure | Pending | Candidate — untested | Possible shared platform |
 | Wave Spa | Pending | Candidate — untested | Similar-looking panel |
