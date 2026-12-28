@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.9.3 — 2026-12-28 (automatic protocol detection)
+
+- Default `protocol_variant: auto`: identify legacy or alternate from three consecutive checksum-valid plausible panel frames; lock until reboot.
+- HA control is refused before detection; manual profiles remain available.
+- Alternate Celsius/Fahrenheit observations match the legacy unit bit; hardware command/status mapping and watchdog root cause remain pending validation.
+
 ## 1.9.2 — 2026-12-28 (experimental alternate protocol)
 
 - Explicit `protocol_variant: legacy` (default) or `alternate` for the newly observed panel with byte 2 = 0x00.
