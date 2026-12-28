@@ -25,7 +25,6 @@ CONF_BRIDGE_ENABLED = "bridge_enabled"
 CONF_BRIDGE_DISPLAY_TO_MAINBOARD = "bridge_display_to_mainboard"
 CONF_BRIDGE_MAINBOARD_TO_DISPLAY = "bridge_mainboard_to_display"
 CONF_DEBUG_LEVEL = "debug_level"
-CONF_EXPERIMENTAL_PANEL_ALARM_TEST = "experimental_panel_alarm_test"
 CONF_MAX_SETPOINT = "max_setpoint"
 CONF_MIN_SETPOINT = "min_setpoint"
 CONF_COMMAND_MODE = "command_mode"
@@ -74,7 +73,6 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_BRIDGE_ENABLED, default=True): cv.boolean,
             cv.Optional(CONF_BRIDGE_DISPLAY_TO_MAINBOARD, default=True): cv.boolean,
             cv.Optional(CONF_BRIDGE_MAINBOARD_TO_DISPLAY, default=True): cv.boolean,
-            cv.Optional(CONF_EXPERIMENTAL_PANEL_ALARM_TEST, default=False): cv.boolean,
             cv.Optional(CONF_DEBUG_LEVEL, default=2): cv.int_range(min=0, max=3),
             # Hard ceiling 42 C in both YAML and firmware.
             cv.Optional(CONF_MAX_SETPOINT, default=40): cv.int_range(min=20, max=42),
@@ -139,7 +137,6 @@ async def to_code(config):
     cg.add(var.set_bridge_enabled(config[CONF_BRIDGE_ENABLED]))
     cg.add(var.set_bridge_display_to_mainboard(config[CONF_BRIDGE_DISPLAY_TO_MAINBOARD]))
     cg.add(var.set_bridge_mainboard_to_display(config[CONF_BRIDGE_MAINBOARD_TO_DISPLAY]))
-    cg.add(var.set_experimental_panel_alarm_test(config[CONF_EXPERIMENTAL_PANEL_ALARM_TEST]))
     cg.add(var.set_debug_level(config[CONF_DEBUG_LEVEL]))
     cg.add(var.set_max_setpoint(config[CONF_MAX_SETPOINT]))
     cg.add(var.set_min_setpoint(config[CONF_MIN_SETPOINT]))
