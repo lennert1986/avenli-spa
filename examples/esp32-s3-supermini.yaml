@@ -58,7 +58,7 @@ light:
     pin: 48
     restore_mode: ALWAYS_OFF
 
-# V1.9.5: original transparent bridge + optional Home Assistant control.
+# V1.9.7: original transparent bridge + optional Home Assistant control.
 # HA control always starts disabled on restart.
 avenli_bus_v4:
   display_bus_pin: GPIO4
@@ -96,8 +96,8 @@ avenli_bus_v4:
   pump_active:
     name: "Pumpe aktiv (mainboard)"
 
-  # Passive fault diagnostics: E6 confirmed on the tested alternate model.
-  # Other byte mappings remain unverified; never use as native safety protection.
+  # Passive fault diagnostics: E1–E7 display labels verified on tested alternate model.
+  # Other values/models remain unverified; never use as native safety protection.
   mainboard_fault_code:
     name: "Mainboard fejlkode"
   mainboard_fault_raw:
