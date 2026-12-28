@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.9.2 — 2026-12-28 (experimental alternate protocol)
+
+- Explicit `protocol_variant: legacy` (default) or `alternate` for the newly observed panel with byte 2 = 0x00.
+- Alternate mainboard no longer filters on byte 2; Celsius temperature and status byte 1 interpretation remain provisional on this model.
+- Optional raw RX byte diagnostics for panel, mainboard C and mainboard F frames.
+- Preserve unknown bits and byte 2 when patching; existing checksum, setpoint limits and fallback retained.
+- Alternate hardware control, C/F encoding and watchdog behavior still require supervised field testing.
+
 ## 1.9.1 — 2026-12-13 (field-tested source archive)
 
 - Converts control-panel Fahrenheit setpoint frames to Celsius and back.
