@@ -11,6 +11,11 @@ from esphome.const import (
     ENTITY_CATEGORY_DIAGNOSTIC,
 )
 
+try:
+    from esphome.components import esp32_rmt
+except ImportError:
+    esp32_rmt = None
+
 AUTO_LOAD = ["sensor", "binary_sensor", "switch", "number", "text_sensor"]
 MULTI_CONF = False
 
@@ -129,13 +134,28 @@ CONFIG_SCHEMA = cv.All(
 )
 
 
+# Recent ESPHome versions can validate fixed-size channels together with
+# other RMT users (e.g. the RGB LED). Older releases lack this helper.
+_HAS_RMT_VALIDATOR = hasattr(esp32_rmt, "request_rmt_channels")
+if _HAS_RMT_VALIDATOR:
+    CONFIG_SCHEMA = cv.All(
+        CONFIG_SCHEMA, esp32_rmt.request_rmt_channels([("TX", 1)], 801.0)
+    )
+    FINAL_VALIDATE_SCHEMA = esp32_rmt.final_validate_rmt_channels
+
+
 async def to_code(config):
     from esphome.components import esp32
     if hasattr(esp32, "include_builtin_idf_component"):
         esp32.include_builtin_idf_component("esp_driver_rmt")
 
+    # GPIO masking in the ISR must remain callable with flash cache off.
+    esp32.add_idf_sdkconfig_option("CONFIG_GPIO_CTRL_FUNC_IN_IRAM", True)
+
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
+    if _HAS_RMT_VALIDATOR:
+        esp32_rmt.register_rmt_channel(config)
     cg.add(var.set_display_bus_pin(await cg.gpio_pin_expression(config[CONF_DISPLAY_BUS_PIN])))
     cg.add(var.set_mainboard_bus_pin(await cg.gpio_pin_expression(config[CONF_MAINBOARD_BUS_PIN])))
     cg.add(var.set_bridge_enabled(config[CONF_BRIDGE_ENABLED]))

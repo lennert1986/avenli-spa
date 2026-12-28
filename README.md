@@ -50,9 +50,9 @@ avenli_bus_v4:
 
 Optional raw RX byte sensors are diagnostic values, not verified error codes on every variant. See [protocol notes](docs/PROTOCOL.md). Do not rely on unverified status bits for safety or unattended automation.
 
-## Experimental hardware sender (V1.9.12-RMT)
+## Experimental hardware sender (V1.9.13-RMT)
 
-Only use the `v1.9.11-rmt` branch to compile this prototype. The main branch retains V1.9.10. The entire 4-byte waveform plus header is pre-encoded into 33 RMT symbols, with a single finite transmission; no FreeRTOS timer is required per pulse. The GPIO matrix returns to the original software output after each transmission. During TX a separate edge capture checks physical readback, not acknowledgement by the mainboard. A collision, timing mismatch, driver fault or timeout detaches RMT immediately in the decoder task and prevents re-use until restart; the native bridge resumes. RMT initialization failure also leaves native pass-through only. V1.9.12-RMT logs `RMTINIT` with the exact failing stage, ESP error and GPIO pad state after API reconnect; it explicitly verifies the open-drain pad after driver allocation.
+Only use the `v1.9.11-rmt` branch to compile this prototype. The main branch retains V1.9.10. The entire 4-byte waveform plus header is pre-encoded into 33 RMT symbols, with a single finite transmission; no FreeRTOS timer is required per pulse. The GPIO matrix returns to the original software output after each transmission. During TX a separate edge capture checks physical readback, not acknowledgement by the mainboard. A collision, timing mismatch, driver fault or timeout detaches RMT immediately in the decoder task and prevents re-use until restart; the native bridge resumes. RMT initialization failure also leaves native pass-through only. V1.9.12-RMT and later log `RMTINIT` with the exact failing stage, ESP error and GPIO pad state after API reconnect; it explicitly verifies the open-drain pad after driver allocation.
 
 This branch is experimental. Verify idle level, open-drain electrical behavior, logic analyzer pulse/timing measurements and mainboard feedback on isolated hardware before enabling connected control. Do not bypass mainboard safety protections. It is not a solution to an independently occurring ESP32 watchdog or power reset.
 
@@ -200,3 +200,5 @@ Replace example ESPHome `api.encryption.key` and fallback AP passwords. Keep Wi-
 Please include your spa model, ESP32 board, firmware version, relevant HEX frames and controlled observations when reporting new bits. Do **not** post passwords, API keys, identifiable network details or unsafe electrical procedures.
 
 [Project repository](https://github.com/lennert1986/avenli-spa) · [Open issues](https://github.com/lennert1986/avenli-spa/issues)
+
+V1.9.13-RMT uses the RMT completion callback rather than polling the driver, and detects sustained rapid GPIO IRQs before mirroring or echo capture. A storm masks both IRQs briefly, releases the bus, discards buffered data, invalidates feedback and disables HA control until restart; passive bridging resumes on a sampled quiet bus. A noisy or stuck bus may remain masked. This changes recovery behavior, not native mainboard protection. Keep the LED at 48 RMT symbols, or omit it during isolated bench diagnosis. The interrupt watchdog root cause has not been confirmed.

@@ -159,6 +159,32 @@ int main() {
     assert(std::memcmp(echo.d.packet(), bytes, 4) == 0);
   }
 
+  // IRQ storm detector runs before mirroring and RMT readback. A legal
+  // telegram and sporadic short edges must not trip it; 16 consecutive
+  // too-fast intervals must trip (including across timer wrap).
+  RapidEdgeGuard irq;
+  uint32_t t = 0xfffffff0u;
+  assert(!irq.observe(t));
+  for (unsigned i = 0; i < 1000; ++i) {
+    t += 250;
+    assert(!irq.observe(t));
+  }
+  for (unsigned i = 0; i < 15; ++i) {
+    t += 50;
+    assert(!irq.observe(t));
+  }
+  t += 250;
+  assert(!irq.observe(t));
+  for (unsigned i = 0; i < 15; ++i) {
+    t += 50;
+    assert(!irq.observe(t));
+  }
+  t += 50;
+  assert(irq.observe(t));
+  irq.reset();
+  assert(!irq.observe(t));
+  assert(!irq.observe(t + 250));
+
   // Many short, noisy edges must never become a valid frame.
   Bus noise;
   for (unsigned i = 0; i < 100000; ++i)

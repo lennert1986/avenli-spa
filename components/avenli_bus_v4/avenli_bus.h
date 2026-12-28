@@ -64,7 +64,7 @@ class AvenliBusV4 : public Component {
   void setup() override;
   void loop() override;
   void dump_config() override;
-  float get_setup_priority() const override { return setup_priority::HARDWARE; }
+  float get_setup_priority() const override { return setup_priority::HARDWARE + 1.0f; }
 
   void set_display_bus_pin(InternalGPIOPin *p) { display_pin_ = p; }
   void set_mainboard_bus_pin(InternalGPIOPin *p) { main_pin_ = p; }
@@ -133,7 +133,7 @@ class AvenliBusV4 : public Component {
 
     TimingDecoder decoder{};
     uint32_t observed_drops{0};
-    uint8_t rapid_streak{0};  // ISR only
+    RapidEdgeGuard irq_guard{};  // ISR only, reset while both interrupts are masked
     volatile uint32_t rapid_edges{0};
     uint32_t timing_errors{0};
     uint32_t rx_timeouts{0};
@@ -237,6 +237,7 @@ class AvenliBusV4 : public Component {
   uint32_t tx_started_us_{0};
   uint32_t tx_duration_us_{0};
   std::atomic<bool> tx_active_{false};
+  std::atomic<bool> tx_done_{false};  // RMT driver completion ISR
   volatile bool tx_pending_{false};
   enum TxFailure : uint8_t { TX_NONE, TX_RMT_START, TX_RMT_WAIT, TX_READBACK, TX_DEADLINE };
   volatile TxFailure tx_last_failure_{TX_NONE};
@@ -262,6 +263,17 @@ class AvenliBusV4 : public Component {
   uint32_t gap_d2m_max_{0};
   uint32_t gap_m2d_min_{0xFFFFFFFF};
   uint32_t gap_m2d_max_{0};
+
+  // ---- interrupt storm gate ----
+  // 0=running, 1=ISR masking, 2=masked/new, 3=waiting for quiet.
+  std::atomic<uint32_t> irq_gate_{0};
+  std::atomic<uint32_t> irq_storms_{0};
+  uint32_t irq_quiet_since_{0};
+  bool irq_quiet_tracking_{false};
+  void IRAM_ATTR trip_irq_guard_();
+  bool recover_irq_guard_();
+  static bool IRAM_ATTR tx_done_isr_(rmt_channel_handle_t channel,
+      const rmt_tx_done_event_data_t *edata, void *arg);
 
   // ---- tasks / queue ----
   TaskHandle_t decoder_task_handle_{nullptr};

@@ -3,6 +3,7 @@
 #include <cstring>
 #include <cstdio>
 #include <cmath>
+#include <initializer_list>
 #include "soc/gpio_struct.h"
 #include "esp_system.h"
 #include "esp_idf_version.h"
@@ -166,12 +167,12 @@ void AvenliBusV4::setup() {
   // Control always starts OFF after boot: pure pass-through.
   if (control_switch_ != nullptr) control_switch_->publish_state(false);
 
-  ESP_LOGI(TAG, "V1.9.12-RMT bridge started: display=GPIO%d main=GPIO%d, control OFF, max setpoint %u C",
+  ESP_LOGI(TAG, "V1.9.13-RMT bridge started: display=GPIO%d main=GPIO%d, control OFF, max setpoint %u C",
            static_cast<int>(display_gpio_), static_cast<int>(main_gpio_), max_setpoint_);
 }
 
 void AvenliBusV4::dump_config() {
-  ESP_LOGCONFIG(TAG, "Avenli bus V4 - bridge V1.9.12-RMT (LOW decoder + HA control, C/F setpoint)");
+  ESP_LOGCONFIG(TAG, "Avenli bus V4 - bridge V1.9.13-RMT (LOW decoder + HA control, C/F setpoint)");
   LOG_PIN("  Display bus: ", display_pin_);
   LOG_PIN("  Mainboard bus: ", main_pin_);
   ESP_LOGCONFIG(TAG, "  Command mode: %s",
@@ -196,7 +197,17 @@ void AvenliBusV4::main_isr_(AvenliBusV4 *self) {
 
 void AvenliBusV4::edge_isr_(Side &src, Side &dst, gpio_num_t src_gpio,
                             gpio_num_t dst_gpio, bool from_display) {
+  if (irq_gate_.load(std::memory_order_acquire) != 0) return;
   const uint32_t now = now_us32();
+  // Count every raw IRQ, including self-echo and mirrored edges, before
+  // touching the other pin. On a sustained storm mask both IRQs so the
+  // watchdog/timer tasks can run; discard the partial telegram.
+  const bool storm = src.irq_guard.observe(now);
+  if (src.irq_guard.rapid) ++src.rapid_edges;
+  if (storm) {
+    trip_irq_guard_();
+    return;
+  }
 
   // During RMT TX the physical pin is still an input. Record actual
   // transitions, but do not mirror our own transmission to the panel.
@@ -240,17 +251,6 @@ void AvenliBusV4::edge_isr_(Side &src, Side &dst, gpio_num_t src_gpio,
   const uint32_t elapsed = now - src.last_edge_us;
   src.last_edge_us = now;
   src.edges++;
-  // Bound decoder load during an edge storm; the native bridge above remains transparent.
-  if (elapsed < 120) {
-    src.rapid_edges++;
-    if (src.rapid_streak < 16) src.rapid_streak++;
-  } else {
-    src.rapid_streak = 0;
-  }
-  if (src.rapid_streak >= 16) {
-    src.dropped++;
-    return;
-  }
   const uint32_t head = src.head.load(std::memory_order_relaxed);
   const uint32_t next = (head + 1) & BUF_MASK;
   if (next == src.tail.load(std::memory_order_acquire)) {
@@ -274,13 +274,95 @@ void AvenliBusV4::decoder_task_entry_(void *arg) {
 
 void AvenliBusV4::decoder_task_() {
   while (true) {
+    if (recover_irq_guard_()) {
+      vTaskDelay(1);
+      continue;
+    }
     drain_(display_, true);
     drain_(main_, false);
+    if (irq_gate_.load(std::memory_order_acquire) != 0) continue;
     poll_tx_();
     manage_mode_();
     try_start_tx_();
     vTaskDelay(1);
   }
+}
+
+// This callback is in the GPIO ISR. Do not log, wait, allocate, decode
+// or touch the RMT driver here. GPIO control functions are built in IRAM.
+void AvenliBusV4::trip_irq_guard_() {
+  uint32_t expected = 0;
+  if (!irq_gate_.compare_exchange_strong(expected, 1, std::memory_order_acq_rel)) return;
+  gpio_intr_disable(display_gpio_);
+  gpio_intr_disable(main_gpio_);
+  gpio_set_level_fast(display_gpio_, 1);
+  gpio_set_level_fast(main_gpio_, 1);
+  irq_storms_.fetch_add(1, std::memory_order_relaxed);
+  irq_gate_.store(2, std::memory_order_release);
+}
+
+// Decoder-task recovery only. Masked wire is NOT a transparent bridge:
+// a damaged frame is intentionally lost, no invented commands are emitted.
+// Restore passive bridging only after both pins have sampled high for a
+// quiet interval. Never automatically re-enable HA after an IRQ storm.
+bool AvenliBusV4::recover_irq_guard_() {
+  const uint32_t gate = irq_gate_.load(std::memory_order_acquire);
+  if (gate == 0) return false;
+  if (gate == 1) return true;
+  if (gate == 2) {
+    disconnect_rmt_();
+    tx_active_.store(false, std::memory_order_release);
+    tx_rmt_ready_.store(false, std::memory_order_release);
+    tx_fault_pending_.store(false);
+    tx_pending_ = false;
+    control_requested_ = false;
+    control_active_ = false;
+    fallback_pending_ = false;
+    bridge_display_to_mainboard_ = bridge_d2m_cfg_;
+    override_word_ = 0;
+    setpoint_override_ = -1;
+    for (uint8_t i = 0; i < 3; ++i) press_frames_[i] = 0;
+    for (Side *side : {&display_, &main_}) {
+      side->tail.store(side->head.load(std::memory_order_acquire), std::memory_order_release);
+      side->decoder.reset();
+      side->suppress_level = -1;
+      side->have_good = false;
+      ++side->resyncs;
+      ++side->aborted;
+      side->irq_guard.reset();
+    }
+    xQueueReset(packet_queue_);
+    irq_quiet_tracking_ = false;
+    fallback_reason_.store(9, std::memory_order_release);
+    irq_gate_.store(3, std::memory_order_release);
+  }
+  const uint32_t now = now_us32();
+  if (gpio_get_level_fast(display_gpio_) == 0 || gpio_get_level_fast(main_gpio_) == 0) {
+    irq_quiet_tracking_ = false;
+    return true;
+  }
+  if (!irq_quiet_tracking_) {
+    irq_quiet_since_ = now;
+    irq_quiet_tracking_ = true;
+    return true;
+  }
+  if (!elapsed_at_least(now, irq_quiet_since_, IDLE_BEFORE_TX_US)) return true;
+
+  // Clear stale pending GPIO IRQs before restoring the original handlers.
+  // Both bus pins are constrained to GPIO0..31.
+  GPIO.status_w1tc = (1UL << static_cast<uint32_t>(display_gpio_)) |
+                    (1UL << static_cast<uint32_t>(main_gpio_));
+  display_.last_edge_us = main_.last_edge_us = now;
+  const esp_err_t d = gpio_intr_enable(display_gpio_);
+  const esp_err_t m = gpio_intr_enable(main_gpio_);
+  if (d != ESP_OK || m != ESP_OK) {
+    gpio_intr_disable(display_gpio_);
+    gpio_intr_disable(main_gpio_);
+    irq_quiet_tracking_ = false;
+    return true;
+  }
+  irq_gate_.store(0, std::memory_order_release);
+  return true;
 }
 
 bool AvenliBusV4::pop_(Side &s, Edge &e) {
@@ -665,6 +747,10 @@ bool AvenliBusV4::setup_rmt_() {
   rmt_copy_encoder_config_t encoder_config{};
   const esp_err_t encoder_result = rmt_new_copy_encoder(&encoder_config, &tx_encoder_);
   if (encoder_result != ESP_OK) return fail("encoder_allocate", encoder_result);
+  rmt_tx_event_callbacks_t callbacks{};
+  callbacks.on_trans_done = tx_done_isr_;
+  const esp_err_t callback_result = rmt_tx_register_event_callbacks(tx_rmt_, &callbacks, this);
+  if (callback_result != ESP_OK) return fail("callback_register", callback_result);
   const esp_err_t enable_result = rmt_enable(tx_rmt_);
   if (enable_result != ESP_OK) return fail("channel_enable", enable_result);
   disconnect_rmt_();
@@ -675,8 +761,15 @@ bool AvenliBusV4::setup_rmt_() {
   return true;
 }
 
+bool AvenliBusV4::tx_done_isr_(rmt_channel_handle_t,
+                               const rmt_tx_done_event_data_t *, void *arg) {
+  static_cast<AvenliBusV4 *>(arg)->tx_done_.store(true, std::memory_order_release);
+  return false;
+}
+
 void AvenliBusV4::try_start_tx_() {
-  if (!tx_rmt_ready_.load() || !tx_pending_ || tx_active_ ||
+  if (irq_gate_.load(std::memory_order_acquire) != 0 ||
+      !tx_rmt_ready_.load() || !tx_pending_ || tx_active_ ||
       !control_active_ || !control_requested_) return;
   const uint32_t now = now_us32();
   if (elapsed_at_least(now, tx_pending_since_us_, TX_PENDING_TIMEOUT_US)) {
@@ -699,6 +792,7 @@ void AvenliBusV4::try_start_tx_() {
   tx_checked_edges_ = 0;
   tx_readback_count_.store(0, std::memory_order_relaxed);
   tx_readback_overflow_.store(false, std::memory_order_relaxed);
+  tx_done_.store(false, std::memory_order_relaxed);
   tx_started_us_ = tx_readback_last_us_ = now_us32();
   tx_active_.store(true, std::memory_order_release);
   esp_rom_gpio_connect_out_signal(main_gpio_, tx_rmt_signal_, true, false);
@@ -716,6 +810,10 @@ void AvenliBusV4::try_start_tx_() {
   cfg.loop_count = 0; // finite, exactly one telegram
   cfg.flags.eot_level = 0; // inverted -> release open drain
   cfg.flags.queue_nonblocking = true;
+  if (irq_gate_.load(std::memory_order_acquire) != 0) {
+    fail_tx_(TX_READBACK);
+    return;
+  }
   const esp_err_t result = rmt_transmit(tx_rmt_, tx_encoder_, tx_symbols_, sizeof(tx_symbols_), &cfg);
   if (result != ESP_OK) fail_tx_(TX_RMT_START, 0, static_cast<int32_t>(result));
 }
@@ -768,14 +866,10 @@ void AvenliBusV4::poll_tx_() {
     fail_tx_(TX_DEADLINE, now - tx_readback_last_us_);
     return;
   }
-  // The driver need not be polled while the waveform is being transmitted.
-  if (!elapsed_at_least(now, tx_started_us_, tx_duration_us_)) return;
-  const esp_err_t result = rmt_tx_wait_all_done(tx_rmt_, 0);
-  if (result == ESP_ERR_TIMEOUT) return;
-  if (result != ESP_OK) {
-    fail_tx_(TX_RMT_WAIT, 0, static_cast<int32_t>(result));
-    return;
-  }
+  // Driver completion is an ISR notification, not a blocking/polling API.
+  // If it never arrives the independent frame deadline above detaches TX.
+  if (!elapsed_at_least(now, tx_started_us_, tx_duration_us_) ||
+      !tx_done_.load(std::memory_order_acquire)) return;
   // A completion from the RMT peripheral is not proof of correct wire output.
   // Require all physical edges and a released bus before counting completion.
   if (tx_checked_edges_ != RMT_FRAME_EDGES || gpio_get_level_fast(main_gpio_) == 0 ||
@@ -819,9 +913,9 @@ bool AvenliBusV4::is_poll_(const uint8_t *p) const {
 void AvenliBusV4::set_control_state(uint8_t f, bool state) {
   if (f == FN_CONTROL) {
     expire_feedback_(static_cast<uint32_t>(esp_timer_get_time() / 1000));
-    if (state && !tx_rmt_ready_.load()) {
-      ESP_LOGW(TAG, "HA control unavailable: RMT not ready (pass-through retained)");
-      log_rmt_init_();
+    if (state && (!tx_rmt_ready_.load() || irq_gate_.load() != 0)) {
+      ESP_LOGW(TAG, "HA control unavailable: RMT not ready or GPIO storm lockout");
+      if (strcmp(tx_rmt_init_stage_, "ready") != 0) log_rmt_init_();
       if (control_switch_ != nullptr) control_switch_->publish_state(false);
       return;
     }
@@ -845,7 +939,8 @@ void AvenliBusV4::set_control_state(uint8_t f, bool state) {
   expire_feedback_(static_cast<uint32_t>(esp_timer_get_time() / 1000));
   const bool actual = have_main_status_ && ((main_status_ >> bit) & 1U);
 
-  if (!control_requested_ || (state && !have_main_status_)) {
+  if (!control_requested_ || !control_active_ || !tx_rmt_ready_.load() ||
+      irq_gate_.load() != 0 || (state && !have_main_status_)) {
     ESP_LOGW(TAG, "%s: slå 'HA-styring aktiv' til først", bit_name(bit));
     if (sw != nullptr) sw->publish_state(actual);
     return;
@@ -875,7 +970,7 @@ void AvenliBusV4::set_setpoint_request(float value) {
   const int v = value > max_setpoint_ ? max_setpoint_ :
                 value < min_setpoint_ ? min_setpoint_ : static_cast<int>(value + 0.5f);
 
-  if (!control_requested_) {
+  if (!control_requested_ || !control_active_ || !tx_rmt_ready_.load() || irq_gate_.load() != 0) {
     ESP_LOGW(TAG, "Setpunkt: slå 'HA-styring aktiv' til først");
     if (setpoint_number_ != nullptr && display_setpoint_ != 0)
       setpoint_number_->publish_state(display_setpoint_);
@@ -1145,8 +1240,9 @@ void AvenliBusV4::loop() {
                       : reason == 5 ? "ingen friske displaytelegrammer"
                       : reason == 6 ? "ingen frisk mainboard-feedback"
                       : reason == 7 ? "RMT TX timingfejl eller timeout"
+                      : reason == 9 ? "GPIO interrupt storm; afventer rolig bus, HA-styring låst indtil genstart"
                                     : "RMT transmitter ikke klar";
-    ESP_LOGW(TAG, "FALLBACK til ren gennemkobling: %s", txt);
+    ESP_LOGW(TAG, "FALLBACK: %s", txt);
     if (reason == 7) {
       const auto failure = tx_last_failure_;
       const char *failure_name = failure == TX_RMT_START ? "rmt_start" :
@@ -1156,6 +1252,13 @@ void AvenliBusV4::loop() {
       ESP_LOGW(TAG, "TXFAULT reason=%s edge=%u pulse_or_elapsed=%u us driver_error=%d; RMT disabled until restart",
                failure_name, static_cast<unsigned>(tx_last_failed_step_),
                static_cast<unsigned>(tx_last_error_us_), static_cast<int>(tx_last_arm_error_));
+    }
+    if (reason == 9) {
+      // Do not let HA keep stale positive flow/temperature feedback from
+      // before a storm. The next valid fresh telegram will restore it.
+      last_main_status_ms_ = diagnostic_now - MAIN_STATUS_TIMEOUT_MS;
+      last_panel_setpoint_ms_ = diagnostic_now - MAIN_STATUS_TIMEOUT_MS;
+      expire_feedback_(diagnostic_now);
     }
     for (uint8_t i = 0; i < 3; i++) toggle_pending_[i] = false;
     if (control_switch_ != nullptr) control_switch_->publish_state(false);
@@ -1252,7 +1355,10 @@ void AvenliBusV4::log_stats_() {
            static_cast<unsigned>(tx_timing_errors_), static_cast<unsigned>(tx_timeouts_),
            static_cast<unsigned>(tx_readback_count_.load()), have_main_status_ ? "fresh" : "unknown",
            reset_name_(esp_reset_reason()), static_cast<int>(esp_reset_reason()));
-  if (!tx_rmt_ready_.load()) log_rmt_init_();
+  if (!tx_rmt_ready_.load() && strcmp(tx_rmt_init_stage_, "ready") != 0) log_rmt_init_();
+  ESP_LOGI(TAG, "IRQGUARD storms=%u gate=%u TX done=%u",
+           static_cast<unsigned>(irq_storms_.load()), static_cast<unsigned>(irq_gate_.load()),
+           static_cast<unsigned>(tx_done_.load()));
   const uint16_t w = override_word_;
   ESP_LOGI(TAG,
            "CTRL %s | tx sent=%u coll=%u busydrop=%u ignored=%u | override mask=%02X val=%02X sp=%d | "

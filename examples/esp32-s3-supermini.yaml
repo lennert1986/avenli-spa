@@ -54,9 +54,10 @@ light:
     chipset: WS2812
     num_leds: 1
     pin: 48
+    rmt_symbols: 48  # one RMT memory block for the single RGB LED
     restore_mode: ALWAYS_OFF
 
-# V1.9.12-RMT: original transparent bridge + optional Home Assistant control.
+# V1.9.13-RMT: original transparent bridge + optional Home Assistant control.
 # HA control always starts disabled on restart.
 avenli_bus_v4:
   display_bus_pin: GPIO4

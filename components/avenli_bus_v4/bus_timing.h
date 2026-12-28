@@ -66,6 +66,25 @@ class TxProgress {
   std::atomic<uint32_t> progress_{0};
 };
 
+// Consecutive raw GPIO IRQs faster than any legal pulse (250 us minimum).
+// Include suppressed mirror echoes and RMT readback in this gate; a noisy
+// line must not monopolize the CPU before the decoder can see it.
+struct RapidEdgeGuard {
+  uint32_t last{0};
+  uint8_t streak{0};
+  bool precise{false};
+  bool rapid{false};
+  inline __attribute__((always_inline)) bool observe(uint32_t now) {
+    rapid = precise && (now - last < 120U);
+    last = now;
+    precise = true;
+    if (!rapid) streak = 0;
+    else if (streak < 16U) ++streak;
+    return streak >= 16U;
+  }
+  void reset() { last = 0; streak = 0; precise = false; rapid = false; }
+};
+
 // Pure decoder: accepts an edge with its ISR-captured timestamp and preceding
 // pulse duration. No waits, dynamic allocation, GPIO, or ESPHome dependencies.
 class TimingDecoder {

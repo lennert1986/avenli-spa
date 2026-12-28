@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.9.13-RMT — 2026-12-28 (experimental interrupt hardening)
+
+- Replace polling `rmt_tx_wait_all_done` with an atomic RMT completion callback and retain the independent TX deadline and physical echo validation.
+- Detect sustained rapid GPIO IRQs before mirroring or readback. Mask both bus IRQs, release outputs, discard partial data and disable HA control until restart; restore passive bridging only after sampled idle. Report `IRQGUARD` counters and invalidate previous feedback.
+- Allocate Avenli RMT before ordinary hardware components; register its fixed one-block allocation with the recent ESPHome resource validator and specify 48 LED symbols in the S3 example.
+- Host regression for rapid edge gate. Physical validation required; exact interrupt-watchdog root cause remains unconfirmed.
+
 ## 1.9.12-RMT — 2026-12-28 (experimental initialization diagnostics)
 
 - Persist exact RMT initialization stage, ESP error, GPIO matrix signal and pad input/open-drain state in periodic logs and denied HA-control requests.
