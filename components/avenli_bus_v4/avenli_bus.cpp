@@ -146,6 +146,18 @@ void AvenliBusV4::setup() {
     return;
   }
 
+  if (experimental_panel_alarm_test_) {
+    esp_timer_create_args_t test_args{};
+    test_args.callback = &AvenliBusV4::panel_test_timer_cb_;
+    test_args.arg = this;
+    test_args.dispatch_method = ESP_TIMER_TASK;
+    test_args.name = "avenli_panel_test";
+    if (esp_timer_create(&test_args, &panel_test_timer_) != ESP_OK) {
+      ESP_LOGW(TAG, "Panel alarm test unavailable: timer creation failed");
+      experimental_panel_alarm_test_ = false;
+    }
+  }
+
   packet_queue_ = xQueueCreate(32, sizeof(PacketEvent));
   if (packet_queue_ == nullptr) {
     ESP_LOGE(TAG, "Could not create packet queue");
@@ -168,12 +180,12 @@ void AvenliBusV4::setup() {
   // Control always starts OFF after boot: pure pass-through.
   if (control_switch_ != nullptr) control_switch_->publish_state(false);
 
-  ESP_LOGI(TAG, "V1.9.5 bridge started: display=GPIO%d main=GPIO%d, control OFF, max setpoint %u C",
+  ESP_LOGI(TAG, "V1.9.6 bridge started: display=GPIO%d main=GPIO%d, control OFF, max setpoint %u C",
            static_cast<int>(display_gpio_), static_cast<int>(main_gpio_), max_setpoint_);
 }
 
 void AvenliBusV4::dump_config() {
-  ESP_LOGCONFIG(TAG, "Avenli bus V4 - bridge V1.9.5 (LOW decoder + HA control, C/F setpoint)");
+  ESP_LOGCONFIG(TAG, "Avenli bus V4 - bridge V1.9.6 (LOW decoder + HA control, C/F setpoint)");
   LOG_PIN("  Display bus: ", display_pin_);
   LOG_PIN("  Mainboard bus: ", main_pin_);
   ESP_LOGCONFIG(TAG, "  Command mode: %s",
@@ -221,6 +233,24 @@ void AvenliBusV4::edge_isr_(Side &src, Side &dst, gpio_num_t src_gpio,
   if (expected >= 0 && static_cast<int32_t>(now - src.suppress_until_us) > 0)
     src.suppress_level = -1;
 
+  // Genuine MAIN edges always retain priority. While the brief synthetic TX
+  // is active, never mirror a panel-side edge to MAIN, even if an interrupt
+  // was delayed and missed the usual 50 us self-edge suppression window.
+  if (panel_test_active_) {
+    portENTER_CRITICAL_ISR(&panel_test_mux_);
+    if (panel_test_active_) {
+      panel_test_interrupted_ = true;
+      // Do not keep the panel driven LOW against an original panel edge.
+      // For a real mainboard edge, the normal mirror below owns the level.
+      if (from_display) gpio_set_level_fast(display_gpio_, 1);
+    }
+    portEXIT_CRITICAL_ISR(&panel_test_mux_);
+    if (from_display) {
+      src.last_edge_us = now;
+      return;
+    }
+  }
+
   const bool direction_enabled = from_display ? bridge_display_to_mainboard_
                                               : bridge_mainboard_to_display_;
   if (bridge_enabled_ && direction_enabled) {
@@ -258,6 +288,7 @@ void AvenliBusV4::decoder_task_() {
     drain_(main_, false);
     manage_mode_();
     try_start_tx_();
+    if (experimental_panel_alarm_test_) try_start_panel_alarm_test_();
     vTaskDelay(1);
   }
 }
@@ -309,6 +340,15 @@ void AvenliBusV4::process_edge_(Side &s, Edge e, bool from_display) {
     const bool ok = checksum_(s.packet);
     if (ok) s.valid++;
     else if (!poll) s.bad++;
+
+    if (experimental_panel_alarm_test_) {
+      if (from_display) {
+        panel_test_gate_.observe_display(s.packet, ok && !poll, s.frame_end_us);
+      } else {
+        const uint32_t gap = s.frame_start_us - display_.frame_end_us;
+        panel_test_gate_.observe_main(s.packet, ok && !poll, s.frame_end_us, gap);
+      }
+    }
 
     uint8_t sent[4];
     bool patched = false;
@@ -461,6 +501,7 @@ void AvenliBusV4::manage_mode_() {
       enter_fallback_(2);
   }
 
+  if (panel_test_active_) return;
   if (control_requested_ == control_active_) return;
   if (tx_active_) return;
   if (gpio_get_level_fast(display_gpio_) == 0) return;
@@ -552,6 +593,124 @@ void AvenliBusV4::tx_step_() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Experimental test: one additional alarm on the panel bus in a known quiet
+// window. Never block or replace ordinary mainboard traffic. Test pulses are
+// suppressed from the panel-to-mainboard mirror and RX decoder.
+// ---------------------------------------------------------------------------
+void AvenliBusV4::request_panel_alarm_test(int raw) {
+  if (!experimental_panel_alarm_test_ || panel_test_timer_ == nullptr ||
+      raw < 1 || raw > 7 || protocol_variant_ != ProtocolVariant::ALTERNATE ||
+      control_active_ || control_requested_ || panel_test_active_ ||
+      panel_test_request_ != 0 || !bridge_enabled_ ||
+      !bridge_display_to_mainboard_ || !bridge_mainboard_to_display_) {
+    ESP_LOGW(TAG, "Panel test refused: requires alternate protocol, raw 1-7, idle pass-through");
+    return;
+  }
+  panel_test_requested_us_ = now_us32();
+  panel_test_request_ = static_cast<uint8_t>(raw);
+  ESP_LOGI(TAG, "TEST ONLY: requested panel alarm byte 0x%02X", raw);
+}
+
+void AvenliBusV4::try_start_panel_alarm_test_() {
+  const uint8_t code = panel_test_request_;
+  if (code == 0 || panel_test_active_) return;
+  const uint32_t now = now_us32();
+  if (now - panel_test_requested_us_ > 2000000 || control_requested_ ||
+      control_active_ || tx_active_ || protocol_variant_ != ProtocolVariant::ALTERNATE ||
+      !bridge_enabled_ || !bridge_display_to_mainboard_ || !bridge_mainboard_to_display_) {
+    panel_test_request_ = 0;
+    panel_test_result_ = 1;
+    return;
+  }
+  uint8_t frame[4];
+  if (!panel_test_gate_.build(code, now, frame)) return;
+  if (gpio_get_level_fast(display_gpio_) == 0 || gpio_get_level_fast(main_gpio_) == 0 ||
+      now - display_.last_edge_us < 8000 || now - main_.last_edge_us < 8000)
+    return;
+
+  panel_test_durations_[0] = 2890;
+  panel_test_durations_[1] = 6040;
+  for (uint8_t i = 0; i < 32; ++i) {
+    const bool one = (frame[i / 8] >> (7 - i % 8)) & 1U;
+    panel_test_durations_[2 + i * 2] = one ? 1385 : 450;
+    panel_test_durations_[3 + i * 2] = 375;
+  }
+
+  portENTER_CRITICAL(&panel_test_mux_);
+  // Recheck the physical line and timing immediately before arming.
+  const uint32_t start = now_us32();
+  if (gpio_get_level_fast(display_gpio_) == 0 || gpio_get_level_fast(main_gpio_) == 0 ||
+      start - display_.last_edge_us < 8000 || start - display_.last_edge_us > 18000 ||
+      start - main_.last_edge_us < 8000 || control_requested_ || control_active_) {
+    portEXIT_CRITICAL(&panel_test_mux_);
+    return;
+  }
+  panel_test_code_ = code;
+  panel_test_index_ = 0;
+  panel_test_interrupted_ = false;
+  panel_test_started_us_ = start;
+  panel_test_active_ = true;
+  panel_test_request_ = 0;
+  portEXIT_CRITICAL(&panel_test_mux_);
+  panel_test_step_();
+}
+
+void AvenliBusV4::panel_test_timer_cb_(void *arg) {
+  static_cast<AvenliBusV4 *>(arg)->panel_test_step_();
+}
+
+void AvenliBusV4::panel_test_finish_locked_(bool sent) {
+  // If a real edge interrupted the test, the normal mirror owns the pin.
+  if (!panel_test_interrupted_) {
+    display_.suppress_level = 1;
+    display_.suppress_until_us = now_us32() + 500;
+    gpio_set_level_fast(display_gpio_, 1);
+  }
+  panel_test_active_ = false;
+  panel_test_result_ = sent ? 2 : 3;
+}
+
+void AvenliBusV4::panel_test_step_() {
+  portENTER_CRITICAL(&panel_test_mux_);
+  if (!panel_test_active_) {
+    portEXIT_CRITICAL(&panel_test_mux_);
+    return;
+  }
+  const uint32_t now = now_us32();
+  if (panel_test_interrupted_ || now - panel_test_started_us_ > 75000) {
+    panel_test_finish_locked_(false);
+    portEXIT_CRITICAL(&panel_test_mux_);
+    return;
+  }
+  const uint8_t i = panel_test_index_;
+  if (i >= 66) {
+    panel_test_finish_locked_(true);
+    portEXIT_CRITICAL(&panel_test_mux_);
+    return;
+  }
+  const uint8_t level = i & 1U;
+  // Do not try to drive an already busy line; leave open-drain released.
+  if (level == 0 && (gpio_get_level_fast(display_gpio_) == 0 ||
+                     gpio_get_level_fast(main_gpio_) == 0)) {
+    panel_test_finish_locked_(false);
+    portEXIT_CRITICAL(&panel_test_mux_);
+    return;
+  }
+  display_.suppress_level = level;
+  display_.suppress_until_us = now + MIRROR_SUPPRESS_US;
+  gpio_set_level_fast(display_gpio_, level);
+  const uint16_t duration = panel_test_durations_[i];
+  panel_test_index_ = i + 1;
+  portEXIT_CRITICAL(&panel_test_mux_);
+
+  if (esp_timer_start_once(panel_test_timer_, duration) != ESP_OK) {
+    portENTER_CRITICAL(&panel_test_mux_);
+    panel_test_finish_locked_(false);
+    portEXIT_CRITICAL(&panel_test_mux_);
+  }
+}
+
 void AvenliBusV4::enqueue_packet_(const uint8_t *p, const uint8_t *sent, bool from_display,
                                   bool checksum_ok, bool poll, bool patched) {
   PacketEvent event{};
@@ -578,6 +737,11 @@ bool AvenliBusV4::is_poll_(const uint8_t *p) const {
 // ---------------------------------------------------------------------------
 void AvenliBusV4::set_control_state(uint8_t f, bool state) {
   if (f == FN_CONTROL) {
+    if (state && (panel_test_active_ || panel_test_request_ != 0)) {
+      ESP_LOGW(TAG, "HA control refused during a pending panel test; try again afterwards");
+      if (control_switch_ != nullptr) control_switch_->publish_state(false);
+      return;
+    }
     if (state && protocol_variant_ == ProtocolVariant::AUTO) {
       ESP_LOGW(TAG, "HA control unavailable: waiting for protocol detection");
       if (control_switch_ != nullptr) control_switch_->publish_state(false);
@@ -855,6 +1019,15 @@ void AvenliBusV4::loop() {
   if (handled > 1 || diagnostic_now - last_diagnostics_update_ms_ >= 500) {
     last_diagnostics_update_ms_ = diagnostic_now;
     publish_mainboard_diagnostics_(diagnostic_now);
+  }
+
+  // Report the experimental test separately; never publish it as a real fault.
+  const uint8_t test_result = panel_test_result_;
+  if (test_result != 0) {
+    panel_test_result_ = 0;
+    if (test_result == 1) ESP_LOGW(TAG, "TEST ONLY: no eligible idle window; nothing sent");
+    else if (test_result == 2) ESP_LOGI(TAG, "TEST ONLY: panel byte 0x%02X sent (panel response not verified)", panel_test_code_);
+    else ESP_LOGW(TAG, "TEST ONLY: interrupted by bus activity or timing");
   }
 
   // Fallback reported by the decoder task
