@@ -1,6 +1,6 @@
 # Avenli & Compatible Spas – ESPHome / Home Assistant Integration
 
-**Version:** 1.9.3 (experimental alternate protocol; legacy V1.9.1 field-tested) · **Status:** experimental hardware integration
+**Version:** 1.9.4 (experimental mainboard fault diagnostics; legacy V1.9.1 field-tested) · **Status:** experimental hardware integration
 
 An ESP32 sits between the original Avenli spa control panel and mainboard. It forwards the manufacturer's proprietary pulse-based communication and exposes temperature, bubble, filtration and heating controls to Home Assistant through ESPHome.
 
@@ -49,6 +49,10 @@ avenli_bus_v4:
 - `alternate`: observed panel byte 2 = 0x00; mainboard byte 2 may vary. Celsius setpoint/status decoding and command mapping need supervised hardware validation. The alternate Celsius/Fahrenheit panel fields have been observed to match the legacy interpretation (40 C / 104 F); functional and status bits still require validation.
 
 The optional raw RX byte sensors in the examples are diagnostic values, not verified error codes. See [protocol notes](docs/PROTOCOL.md). Do not rely on unverified status bits for safety or unattended automation.
+
+## Mainboard fault diagnostics (V1.9.4)
+
+Optional `mainboard_c_frame`, `mainboard_f_frame` and `mainboard_fault_candidate` text sensors expose original checksum-valid mainboard telegrams in Home Assistant. They work in passive and HA-control modes, independently of temperature/status decoding. Matching byte 2 = 0x06 is displayed as an **unverified E6 candidate**, not as a confirmed fault. Zero is not proof of safe operation. See [fault research and YAML configuration](docs/ERROR_CODES.md).
 
 ## Why ESP8266 is not supported
 
