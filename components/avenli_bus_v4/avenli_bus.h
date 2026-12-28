@@ -86,6 +86,12 @@ class AvenliBusV4 : public Component {
   void set_mainboard_fault_candidate_sensor(text_sensor::TextSensor *s) {
     mainboard_fault_candidate_sensor_ = s;
   }
+  void set_mainboard_fault_code_sensor(text_sensor::TextSensor *s) {
+    mainboard_fault_code_sensor_ = s;
+  }
+  void set_mainboard_fault_raw_sensor(sensor::Sensor *s) {
+    mainboard_fault_raw_sensor_ = s;
+  }
   void set_current_temperature_sensor(sensor::Sensor *s) { temp_sensor_ = s; }
   void set_setpoint_sensor(sensor::Sensor *s) { setpoint_sensor_ = s; }
   void set_pump_sensor(binary_sensor::BinarySensor *s) { pump_sensor_ = s; }
@@ -239,6 +245,8 @@ class AvenliBusV4 : public Component {
   uint32_t last_diagnostics_update_ms_{0};
   text_sensor::TextSensor *mainboard_frame_sensors_[2]{};
   text_sensor::TextSensor *mainboard_fault_candidate_sensor_{nullptr};
+  text_sensor::TextSensor *mainboard_fault_code_sensor_{nullptr};
+  sensor::Sensor *mainboard_fault_raw_sensor_{nullptr};
   sensor::Sensor *temp_sensor_{nullptr};
   sensor::Sensor *setpoint_sensor_{nullptr};
   binary_sensor::BinarySensor *pump_sensor_{nullptr};
