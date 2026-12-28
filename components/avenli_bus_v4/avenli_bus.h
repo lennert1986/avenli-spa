@@ -11,6 +11,7 @@
 #include "esphome/core/component.h"
 #include "esphome/core/gpio.h"
 #include "esphome/components/sensor/sensor.h"
+#include "esphome/components/text_sensor/text_sensor.h"
 #include "esphome/components/binary_sensor/binary_sensor.h"
 #include "esphome/components/switch/switch.h"
 #include "esphome/components/number/number.h"
@@ -78,6 +79,12 @@ class AvenliBusV4 : public Component {
   }
   void set_raw_byte_sensor(uint8_t frame, uint8_t byte, sensor::Sensor *s) {
     if (frame < 3 && byte < 4) raw_byte_sensors_[frame][byte] = s;
+  }
+  void set_mainboard_frame_sensor(uint8_t index, text_sensor::TextSensor *s) {
+    if (index < 2) mainboard_frame_sensors_[index] = s;
+  }
+  void set_mainboard_fault_candidate_sensor(text_sensor::TextSensor *s) {
+    mainboard_fault_candidate_sensor_ = s;
   }
   void set_current_temperature_sensor(sensor::Sensor *s) { temp_sensor_ = s; }
   void set_setpoint_sensor(sensor::Sensor *s) { setpoint_sensor_ = s; }
@@ -228,6 +235,10 @@ class AvenliBusV4 : public Component {
 
   // ---- entities ----
   sensor::Sensor *raw_byte_sensors_[3][4]{};  // panel, main-C, main-F
+  MainboardDiagnostics mainboard_diagnostics_{};
+  uint32_t last_diagnostics_update_ms_{0};
+  text_sensor::TextSensor *mainboard_frame_sensors_[2]{};
+  text_sensor::TextSensor *mainboard_fault_candidate_sensor_{nullptr};
   sensor::Sensor *temp_sensor_{nullptr};
   sensor::Sensor *setpoint_sensor_{nullptr};
   binary_sensor::BinarySensor *pump_sensor_{nullptr};
@@ -280,6 +291,7 @@ class AvenliBusV4 : public Component {
   void log_packet_(const PacketEvent &event, bool changed, const uint8_t *prev);
   void process_packet_(const PacketEvent &event);
   void publish_main_(const uint8_t *p);
+  void publish_mainboard_diagnostics_(uint32_t now);
   void publish_display_(const uint8_t *p);
   void handle_toggle_mode_();
   void log_stats_();
