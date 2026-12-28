@@ -1,4 +1,4 @@
-# Protocol research notes · V1.9.1
+# Protocol research notes · V1.9.1 / V1.9.2
 
 This document describes observed signal behavior, not an official Avenli protocol specification.
 
@@ -57,3 +57,11 @@ The ESP32 bridge is not a substitute for the manufacturer's overheating protecti
 5. Record hardware model and firmware version with every capture.
 
 Source: working V1.9.1 archive README and observation logs. Tests have not been independently repeated.
+
+## Alternate Avenli pump (observed 2026-12-28)
+
+Logs with HA control disabled: panel `28 06 00 2E`, `28 00 00 28`; main-C `0E 06 00 14`, `0E 00 06 14`; main-F `38 0E 00 46`, `38 08 06 46`. All checksums valid. Byte 2 is 0x00 instead of 0x55 in panel frames; mainboard byte 2 changes from 0x00 to 0x06. Its meaning (including a possible revision marker on the panel side) is unknown. The panel values suggest 40 C, but alternate C/F, functions and status interpretation still need testing.
+
+Use `protocol_variant: alternate` for this pump. Legacy is the default. Alternate decoding accepts plausible Celsius mainboard data independent of byte 2 and publishes status from byte 1 provisionally. Only plausible alternate command frames with byte 2 = 0x00 are eligible for patching. Byte 2 is never modified. The existing additive checksum is checked before interpreting any data and recalculated after patching. Raw diagnostics expose each byte of checksum-valid, non-poll RX frames by direction/unit flag.
+
+The original and alternate hardware must be tested with HA control disabled first. Check actual physical behavior, including changing panel setpoint and switching Celsius/Fahrenheit, before enabling control. One earlier crash report identified a CPU0 interrupt watchdog timeout in a different firmware build; root cause remains unresolved. No ISR or watchdog changes are made in V1.9.2.
