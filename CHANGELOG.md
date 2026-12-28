@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.9.7 — 2026-12-28 (E1–E7 display labels verified)
+
+- User confirmed that synthetic raw bytes 1–7 display E1–E7 on the tested alternate panel.
+- Passive mainboard fault-code sensor now decodes all seven verified display labels on the alternate profile.
+- Stale or mismatching C/F data, untested values and other profiles remain explicitly unknown.
+- Docs and host tests cover all 256 byte values; physical fault trigger conditions beyond the captured real E6 have not been tested.
+- Optional live test remains disabled by default; remove or disable it after testing.
+
 ## 1.9.6 — 2026-12-28 (experimental connected-panel test)
 
 - Opt-in manual single-frame panel-only alarm test for alternate model, bytes 1–7.
