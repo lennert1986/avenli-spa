@@ -1,6 +1,6 @@
 # Avenli & Compatible Spas – ESPHome / Home Assistant Integration
 
-**Version:** 1.9.9 (communication hardening; E1–E7 display mapping verified on tested alternate unit) · **Status:** experimental hardware integration
+**Version:** 1.9.10 (TX watchdog contention fix; E1–E7 display mapping verified on tested alternate unit) · **Status:** experimental hardware integration
 
 An ESP32 sits between the original Avenli spa control panel and mainboard. It forwards the manufacturer's proprietary pulse-based communication and exposes temperature, bubble, filtration and heating controls to Home Assistant through ESPHome.
 
@@ -50,13 +50,14 @@ avenli_bus_v4:
 
 Optional raw RX byte sensors are diagnostic values, not verified error codes on every variant. See [protocol notes](docs/PROTOCOL.md). Do not rely on unverified status bits for safety or unattended automation.
 
-## Communication health (V1.9.9)
+## Communication health (V1.9.9–V1.9.10)
 
 - Validate both header pulses, alternating edges, short/long LOW widths, inter-bit HIGH widths, and the original checksum. Incomplete frames expire after 4 ms without an edge or 100 ms total. Overflow discards the partial frame and resynchronizes.
 - Decoding uses ISR timestamps and a bounded per-cycle edge budget; rapid-edge capture is limited. Native pass-through still mirrors original traffic, including alarms.
 - HA control requires recent recognized panel and Celsius mainboard data. Two seconds without either, repeated malformed frames or collisions, RX overflow, or a TX timing/timeout failure requests a return to native pass-through. A TX timeout releases the open-drain pin; no fake acknowledgement or automatic re-enable.
 - Actual temperature and pump/bubbles/heater binary feedback becomes unknown after two seconds without a valid Celsius status. The panel setpoint is also invalidated when stale. HA automations must require fresh positive feedback, not infer flow from the command switch alone.
 - `HEALTH` reports timing errors, partial-frame timeouts, capture resyncs, rapid edges, TX timing/timeout errors and busy callbacks every five seconds with debug level 1. `tx sent` means local transmission completed, not an acknowledgement from the mainboard.
+- V1.9.10 checks atomic TX timestamps before acquiring the watchdog lock, avoiding normal-poll contention with the one-shot callback. On sender fallback, `TXFAULT` reports the reason, step and measured offset. `HEALTH` reports peak early/late callback offsets and the last ESP-IDF boot reset reason, including after an API reconnect.
 - Timing limits are based on captured telegrams, not an official protocol specification. The software timer and GPIO interrupt bridge remain experimental; an ISR-level watchdog reset cannot be prevented or diagnosed conclusively by these changes alone. Native fault decoding has not been altered. No heater or pump operation is verified by host tests.
 
 ## Mainboard fault diagnostics (V1.9.8)

@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cmath>
 #include "soc/gpio_struct.h"
+#include "esp_system.h"
 #include "esphome/core/log.h"
 #include "esphome/core/hal.h"
 
@@ -73,6 +74,21 @@ static uint8_t function_to_bit(uint8_t f) {
   if (f == FN_BUBBLES) return BIT_BUBBLES;
   if (f == FN_PUMP) return BIT_PUMP;
   return BIT_HEATER;
+}
+
+static const char *reset_name_(esp_reset_reason_t reason) {
+  switch (reason) {
+    case ESP_RST_POWERON: return "power_on";
+    case ESP_RST_EXT: return "external";
+    case ESP_RST_SW: return "software";
+    case ESP_RST_PANIC: return "panic";
+    case ESP_RST_INT_WDT: return "interrupt_watchdog";
+    case ESP_RST_TASK_WDT: return "task_watchdog";
+    case ESP_RST_WDT: return "watchdog";
+    case ESP_RST_DEEPSLEEP: return "deep_sleep";
+    case ESP_RST_BROWNOUT: return "brownout";
+    default: return "other_or_unknown";
+  }
 }
 
 static const char *bit_name(uint8_t bit) {
@@ -161,12 +177,12 @@ void AvenliBusV4::setup() {
   // Control always starts OFF after boot: pure pass-through.
   if (control_switch_ != nullptr) control_switch_->publish_state(false);
 
-  ESP_LOGI(TAG, "V1.9.9 bridge started: display=GPIO%d main=GPIO%d, control OFF, max setpoint %u C",
+  ESP_LOGI(TAG, "V1.9.10 bridge started: display=GPIO%d main=GPIO%d, control OFF, max setpoint %u C",
            static_cast<int>(display_gpio_), static_cast<int>(main_gpio_), max_setpoint_);
 }
 
 void AvenliBusV4::dump_config() {
-  ESP_LOGCONFIG(TAG, "Avenli bus V4 - bridge V1.9.9 (LOW decoder + HA control, C/F setpoint)");
+  ESP_LOGCONFIG(TAG, "Avenli bus V4 - bridge V1.9.10 (LOW decoder + HA control, C/F setpoint)");
   LOG_PIN("  Display bus: ", display_pin_);
   LOG_PIN("  Mainboard bus: ", main_pin_);
   ESP_LOGCONFIG(TAG, "  Command mode: %s",
@@ -564,7 +580,7 @@ void AvenliBusV4::try_start_tx_() {
   tx_count_ = n;
   tx_idx_ = 0;
   tx_pending_ = false;
-  tx_started_us_ = tx_progress_us_ = now_us32();
+  tx_progress_.begin(now_us32());
   tx_active_ = true;
   tx_step_locked_(false);
   tx_guard_.clear(std::memory_order_release);
@@ -578,6 +594,13 @@ void AvenliBusV4::tx_timer_cb_(void *arg) {
   }
   if (self->tx_active_) self->tx_step_locked_(true);
   self->tx_guard_.clear(std::memory_order_release);
+}
+
+void AvenliBusV4::record_tx_failure_locked_(TxFailure reason, int32_t error_us, int32_t arm_error) {
+  tx_last_failure_ = reason;
+  tx_last_error_us_ = error_us;
+  tx_last_arm_error_ = arm_error;
+  tx_last_failed_step_ = tx_idx_;
 }
 
 void AvenliBusV4::abort_tx_locked_(bool timing_error) {
@@ -594,9 +617,17 @@ void AvenliBusV4::abort_tx_locked_(bool timing_error) {
 
 void AvenliBusV4::tx_step_locked_(bool timer_callback) {
   const uint32_t now = now_us32();
-  if (timer_callback && !tx_timing_valid(now, tx_expected_us_)) {
-    abort_tx_locked_(true);
-    return;
+  if (timer_callback) {
+    const int32_t error = static_cast<int32_t>(now - tx_expected_us_);
+    if (error > 0 && static_cast<uint32_t>(error) > tx_max_late_us_)
+      tx_max_late_us_ = static_cast<uint32_t>(error);
+    if (error < 0 && static_cast<uint32_t>(-static_cast<int64_t>(error)) > tx_max_early_us_)
+      tx_max_early_us_ = static_cast<uint32_t>(-static_cast<int64_t>(error));
+    if (!tx_timing_valid(now, tx_expected_us_)) {
+      record_tx_failure_locked_(error < 0 ? TX_CALLBACK_EARLY : TX_CALLBACK_LATE, error);
+      abort_tx_locked_(true);
+      return;
+    }
   }
   const uint8_t i = tx_idx_;
   if (i >= tx_count_) {
@@ -613,16 +644,26 @@ void AvenliBusV4::tx_step_locked_(bool timer_callback) {
     return;
   }
   gpio_set_level_fast(main_gpio_, lvl);
-  tx_progress_us_ = now_us32();
-  tx_expected_us_ = tx_progress_us_ + tx_dur_[i];
+  const uint32_t progress = now_us32();
+  tx_expected_us_ = progress + tx_dur_[i];
+  tx_progress_.advance(progress);
   tx_idx_ = static_cast<uint8_t>(i + 1);
-  if (esp_timer_start_once(tx_timer_, tx_dur_[i]) != ESP_OK)
+  const esp_err_t arm_result = esp_timer_start_once(tx_timer_, tx_dur_[i]);
+  if (arm_result != ESP_OK) {
+    record_tx_failure_locked_(TX_ARM_FAILED, 0, static_cast<int32_t>(arm_result));
     abort_tx_locked_(true);
+  }
 }
 
 void AvenliBusV4::recover_tx_timeout_() {
-  if (!tx_active_ || tx_guard_.test_and_set(std::memory_order_acquire)) return;
-  if (tx_active_ && tx_timed_out(now_us32(), tx_started_us_, tx_progress_us_)) {
+  // Do not touch the guard unless an atomic timestamp snapshot indicates
+  // a genuine deadline violation. Healthy callbacks must never be blocked by
+  // the lower-priority watchdog poll.
+  if (!tx_active_ || !tx_progress_.try_lock_expired(now_us32(), tx_guard_)) return;
+  const uint32_t now = now_us32();
+  // Callback progress may have changed since the unlocked snapshot.
+  if (tx_active_ && tx_progress_.due(now)) {
+    record_tx_failure_locked_(TX_DEADLINE, static_cast<int32_t>(now - tx_expected_us_));
     esp_timer_stop(tx_timer_);  // a late callback can only proceed under tx_guard_
     tx_timeouts_++;
     abort_tx_locked_(true);
@@ -980,6 +1021,17 @@ void AvenliBusV4::loop() {
                       : reason == 6 ? "ingen frisk mainboard-feedback"
                                     : "TX timingfejl eller timeout";
     ESP_LOGW(TAG, "FALLBACK til ren gennemkobling: %s", txt);
+    if (reason == 7) {
+      const auto failure = tx_last_failure_;
+      const char *failure_name = failure == TX_CALLBACK_EARLY ? "early_callback" :
+          failure == TX_CALLBACK_LATE ? "late_callback" :
+          failure == TX_ARM_FAILED ? "timer_arm_failed" :
+          failure == TX_DEADLINE ? "watchdog_deadline" : "unknown";
+      ESP_LOGW(TAG, "TXFAULT reason=%s step=%u offset=%d us arm_error=%d cb_busy=%u",
+               failure_name, static_cast<unsigned>(tx_last_failed_step_),
+               static_cast<int>(tx_last_error_us_), static_cast<int>(tx_last_arm_error_),
+               static_cast<unsigned>(tx_callback_busy_));
+    }
     for (uint8_t i = 0; i < 3; i++) toggle_pending_[i] = false;
     if (control_switch_ != nullptr) control_switch_->publish_state(false);
   }
@@ -1066,13 +1118,15 @@ void AvenliBusV4::log_stats_() {
            static_cast<unsigned>(forwarded_main_edges_),
            static_cast<unsigned>(packet_queue_dropped_), static_cast<unsigned>(changes_logged_));
 
-  ESP_LOGI(TAG, "HEALTH DISP timing=%u timeout=%u resync=%u rapid=%u | MAIN timing=%u timeout=%u resync=%u rapid=%u | TX timing=%u timeout=%u cb_busy=%u | feedback=%s",
+  ESP_LOGI(TAG, "HEALTH DISP timing=%u timeout=%u resync=%u rapid=%u | MAIN timing=%u timeout=%u resync=%u rapid=%u | TX timing=%u timeout=%u cb_busy=%u late_max=%u early_max=%u us | feedback=%s | boot=%s(%d)",
            static_cast<unsigned>(display_.timing_errors), static_cast<unsigned>(display_.rx_timeouts),
            static_cast<unsigned>(display_.resyncs), static_cast<unsigned>(display_.rapid_edges),
            static_cast<unsigned>(main_.timing_errors), static_cast<unsigned>(main_.rx_timeouts),
            static_cast<unsigned>(main_.resyncs), static_cast<unsigned>(main_.rapid_edges),
            static_cast<unsigned>(tx_timing_errors_), static_cast<unsigned>(tx_timeouts_),
-           static_cast<unsigned>(tx_callback_busy_), have_main_status_ ? "fresh" : "unknown");
+           static_cast<unsigned>(tx_callback_busy_), static_cast<unsigned>(tx_max_late_us_),
+           static_cast<unsigned>(tx_max_early_us_), have_main_status_ ? "fresh" : "unknown",
+           reset_name_(esp_reset_reason()), static_cast<int>(esp_reset_reason()));
   const uint16_t w = override_word_;
   ESP_LOGI(TAG,
            "CTRL %s | tx sent=%u coll=%u busydrop=%u ignored=%u | override mask=%02X val=%02X sp=%d | "

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.9.10 — 2026-12-28 (TX watchdog lock contention)
+
+- Fix a V1.9.9 race: normal decoder watchdog polls no longer take the TX guard; atomic timestamp snapshots gate recovery, with a second check under ownership.
+- Report early/late callback offset, failed step, ESP timer arm error and peak callback timing deviation. Keep original timing acceptance and failback limits; report the last ESP-IDF reset reason after reconnect.
+- Field log shows two callback-busy events coincident with two TX timeouts and one additional timing failure; exact cause of the latter and a separate restart remain unverified.
+
 ## 1.9.9 — 2026-12-28 (communication hardening)
 
 - Validate complete header and data timing, edge sequence and checksum; abandon incomplete/overflowed frames and resynchronize. Bound edge processing and preserve captured RX timestamps.

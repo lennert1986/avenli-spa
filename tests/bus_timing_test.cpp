@@ -98,6 +98,32 @@ int main() {
   assert(tx_timed_out(100000, 0, 99999));
   assert(tx_timed_out(10000, 0xfffffff0u, 0xfffffff0u));
 
+  // Regression for V1.9.9: healthy watchdog polls must never claim the
+  // one-shot timer callback guard. An overdue frame may claim it, then the
+  // caller rechecks under ownership in case callback progress raced the poll.
+  TxProgress progress;
+  std::atomic_flag guard = ATOMIC_FLAG_INIT;
+  uint32_t now = 0xfffff000u;
+  progress.begin(now);
+  for (unsigned step = 0; step < 66; ++step) {
+    now += 500;
+    assert(!progress.try_lock_expired(now, guard));
+    assert(!guard.test_and_set(std::memory_order_acquire));
+    progress.advance(now);
+    guard.clear(std::memory_order_release);
+  }
+  assert(!progress.try_lock_expired(now + TX_STEP_TIMEOUT_US - 1, guard));
+  assert(progress.try_lock_expired(now + TX_STEP_TIMEOUT_US, guard));
+  assert(progress.due(now + TX_STEP_TIMEOUT_US));
+  assert(!progress.try_lock_expired(now + TX_STEP_TIMEOUT_US, guard));
+  // Simulate fresh progress between initial check and guarded recheck.
+  progress.advance(now + TX_STEP_TIMEOUT_US);
+  assert(!progress.due(now + TX_STEP_TIMEOUT_US));
+  guard.clear(std::memory_order_release);
+  progress.advance(0xfffff000u + TX_FRAME_TIMEOUT_US - 1);
+  assert(progress.try_lock_expired(0xfffff000u + TX_FRAME_TIMEOUT_US, guard));
+  guard.clear(std::memory_order_release);
+
   // Many short, noisy edges must never become a valid frame.
   Bus noise;
   for (unsigned i = 0; i < 100000; ++i)

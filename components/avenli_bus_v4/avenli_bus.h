@@ -216,12 +216,19 @@ class AvenliBusV4 : public Component {
   volatile bool tx_active_{false};
   volatile bool tx_pending_{false};
   std::atomic_flag tx_guard_ = ATOMIC_FLAG_INIT; // nonblocking task/callback ownership
-  uint32_t tx_started_us_{0};
-  uint32_t tx_progress_us_{0};
+  TxProgress tx_progress_{};
   uint32_t tx_expected_us_{0};
   volatile uint32_t tx_timing_errors_{0};
   volatile uint32_t tx_timeouts_{0};
   volatile uint32_t tx_callback_busy_{0};
+  // Written under tx_guard_, consumed by diagnostics after fault publication.
+  enum TxFailure : uint8_t { TX_NONE, TX_CALLBACK_EARLY, TX_CALLBACK_LATE, TX_ARM_FAILED, TX_DEADLINE };
+  volatile TxFailure tx_last_failure_{TX_NONE};
+  volatile int32_t tx_last_error_us_{0};
+  volatile int32_t tx_last_arm_error_{0};
+  volatile uint8_t tx_last_failed_step_{0};
+  volatile uint32_t tx_max_late_us_{0};
+  volatile uint32_t tx_max_early_us_{0};
   std::atomic<bool> tx_fault_pending_{false};
   uint32_t fallback_requested_us_{0};
   bool fallback_pending_{false};
@@ -316,6 +323,7 @@ class AvenliBusV4 : public Component {
   static void tx_timer_cb_(void *arg);
   void tx_step_locked_(bool timer_callback);
   void abort_tx_locked_(bool timing_error);
+  void record_tx_failure_locked_(TxFailure reason, int32_t error_us, int32_t arm_error = 0);
 
   bool checksum_(const uint8_t *p) const;
   bool is_poll_(const uint8_t *p) const;

@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <atomic>
 
 namespace esphome {
 namespace avenli_bus_v4 {
@@ -39,6 +40,31 @@ inline bool tx_timed_out(uint32_t now, uint32_t started, uint32_t progress) {
   return elapsed_at_least(now, started, TX_FRAME_TIMEOUT_US) ||
          elapsed_at_least(now, progress, TX_STEP_TIMEOUT_US);
 }
+
+// The ESP timer task has higher priority than the decoder. Never take the
+// sender lock on routine watchdog polls: a single skipped one-shot callback
+// would otherwise strand a healthy transmission until the watchdog expires.
+class TxProgress {
+ public:
+  void begin(uint32_t now) {
+    started_.store(now, std::memory_order_relaxed);
+    progress_.store(now, std::memory_order_release);
+  }
+  void advance(uint32_t now) { progress_.store(now, std::memory_order_release); }
+  bool due(uint32_t now) const {
+    const uint32_t progress = progress_.load(std::memory_order_acquire);
+    const uint32_t started = started_.load(std::memory_order_relaxed);
+    return tx_timed_out(now, started, progress);
+  }
+  bool try_lock_expired(uint32_t now, std::atomic_flag &guard) const {
+    if (!due(now)) return false;
+    return !guard.test_and_set(std::memory_order_acquire);
+  }
+
+ private:
+  std::atomic<uint32_t> started_{0};
+  std::atomic<uint32_t> progress_{0};
+};
 
 // Pure decoder: accepts an edge with its ISR-captured timestamp and preceding
 // pulse duration. No waits, dynamic allocation, GPIO, or ESPHome dependencies.

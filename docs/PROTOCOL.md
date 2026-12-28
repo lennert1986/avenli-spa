@@ -79,3 +79,7 @@ See [fault-code evidence](ERROR_CODES.md) for the observed E6 correlation, user-
 Timing acceptance uses both measured header LOW (2.2–3.6 ms) and HIGH (5–7 ms). Data LOW is either 250–700 µs or 1050–1700 µs (ambiguous intermediate widths are rejected); HIGH is 250–700 µs. A partial data frame expires after a 4 ms gap or 100 ms total. A missing edge or ring overflow invalidates the partial frame. RX timestamps are captured at the edge, not at decode time. These limits are provisional based on captures from the tested hardware.
 
 The store-and-forward software TX timer detects early/late callbacks (−20/+150 µs), and the independent decoder task checks progress (10 ms) and total duration (100 ms). A timing failure releases the bus and requests pass-through. This is not a hardware watchdog or an acknowledgement mechanism. A completely stalled CPU or an interrupt storm can still prevent software recovery. Test on isolated hardware before enabling connected control.
+
+## V1.9.10 watchdog synchronization
+
+The decoder watchdog now checks atomic timestamps before acquiring the transmitter guard and rechecks under ownership. Ordinary polls must not compete with the higher-priority one-shot timer callback. Diagnostic `TXFAULT` distinguishes early/late callbacks, timer-arm failures and watchdog deadlines; the existing timing bounds are unchanged.
