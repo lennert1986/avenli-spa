@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.9.6 — 2026-12-28 (experimental connected-panel test)
+
+- Opt-in manual single-frame panel-only alarm test for alternate model, bytes 1–7.
+- Starts only with both genuine idle C/F frames, valid idle panel commands, and measured quiet timing. Never modifies genuine mainboard telegrams; aborts on unexpected edges.
+- Test report is separate from mainboard fault sensors. No automatic retries or normal-code injection.
+- Host gate tests only; full ESPHome compilation and hardware validation outstanding.
+
 ## 1.9.5 — 2026-12-28 (E6 confirmed on alternate unit)
 
 - Physical panel correlation confirms alternate-model byte 2 = 0x06 → E6; 0x00 observed after fault cleared.
