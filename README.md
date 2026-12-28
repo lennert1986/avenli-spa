@@ -1,6 +1,6 @@
 # Avenli & Compatible Spas – ESPHome / Home Assistant Integration
 
-**Version:** 1.9.2 (experimental alternate protocol; legacy V1.9.1 field-tested) · **Status:** experimental hardware integration
+**Version:** 1.9.3 (experimental alternate protocol; legacy V1.9.1 field-tested) · **Status:** experimental hardware integration
 
 An ESP32 sits between the original Avenli spa control panel and mainboard. It forwards the manufacturer's proprietary pulse-based communication and exposes temperature, bubble, filtration and heating controls to Home Assistant through ESPHome.
 
@@ -34,18 +34,19 @@ Several brands appear to use similar control panels or possibly share an OEM pla
 
 Own one of these spas? Help us identify compatible models by submitting model numbers, panel photos and protocol observations. See the [compatibility tracker and validation checklist](docs/COMPATIBILITY.md).
 
-## Protocol variants (V1.9.2)
+## Protocol variants (V1.9.3)
 
-The second Avenli pump sends panel byte 2 = `0x00` rather than `0x55`. Select the variant explicitly in your YAML:
+The second Avenli pump sends panel byte 2 = `0x00` rather than `0x55`. The variant is automatically detected by default. You may set it explicitly in your YAML:
 
 ```yaml
 avenli_bus_v4:
   # ... existing pins and entities ...
-  protocol_variant: alternate
+  protocol_variant: auto
 ```
 
-- `legacy` (default): original V1.9.1 packet filters; existing configurations retain their behavior.
-- `alternate`: observed panel byte 2 = 0x00; mainboard byte 2 may vary. Celsius setpoint/status decoding and command mapping need supervised hardware validation. C/F interpretation follows the legacy hypothesis until verified.
+- `auto` (default): lock to a variant after three consecutive checksum-valid panel frames of the same plausible type. HA control is refused until detected; the bridge remains passive. The selection stays locked until restart.
+- `legacy`: original V1.9.1 packet filters; manual override for the original pump.
+- `alternate`: observed panel byte 2 = 0x00; mainboard byte 2 may vary. Celsius setpoint/status decoding and command mapping need supervised hardware validation. The alternate Celsius/Fahrenheit panel fields have been observed to match the legacy interpretation (40 C / 104 F); functional and status bits still require validation.
 
 The optional raw RX byte sensors in the examples are diagnostic values, not verified error codes. See [protocol notes](docs/PROTOCOL.md). Do not rely on unverified status bits for safety or unattended automation.
 
@@ -139,7 +140,7 @@ Use the molded contact numbers, not wire colours or an assumed viewing orientati
 
 ## Installation
 
-The field-tested source release is V1.9.1; main now contains experimental V1.9.2. Use the complete `avenli-spa-V1.9.1.zip` source distribution for the ESPHome component and example YAML. The current component is published under `components/avenli_bus_v4/`. The original V1.9.1 source was verified against the field-tested archive before the V1.9.2 changes. **GitHub-source compilation and hardware validation have not yet been rerun.**
+The field-tested source release is V1.9.1; main now contains experimental V1.9.3. Use the complete `avenli-spa-V1.9.1.zip` source distribution for the ESPHome component and example YAML. The current component is published under `components/avenli_bus_v4/`. The original V1.9.1 source was verified against the field-tested archive before the V1.9.3 changes. **GitHub-source compilation and hardware validation have not yet been rerun.**
 
 ESPHome can now load the component directly from GitHub:
 
