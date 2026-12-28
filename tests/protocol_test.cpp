@@ -70,12 +70,28 @@ int main() {
   assert(diagnostics.matching_byte2() == 0);
   diagnostics.expire(5000);
   assert(diagnostics.matching_byte2() == -1);
-  assert(std::strcmp(confirmed_fault_code(ProtocolVariant::ALTERNATE, 6), "E6") == 0);
-  assert(std::strcmp(confirmed_fault_code(ProtocolVariant::ALTERNATE, 0),
-                     "No reported fault code") == 0);
-  assert(confirmed_fault_code(ProtocolVariant::LEGACY, 6) == nullptr);
-  assert(confirmed_fault_code(ProtocolVariant::AUTO, 6) == nullptr);
-  assert(confirmed_fault_code(ProtocolVariant::ALTERNATE, 3) == nullptr);
+  const char *expected_codes[] = {
+    "No reported fault code", "E1", "E2", "E3", "E4", "E5", "E6", "E7"
+  };
+  for (int value = 0; value < 256; ++value) {
+    const char *code = confirmed_fault_code(ProtocolVariant::ALTERNATE, value);
+    if (value <= 7) assert(code && std::strcmp(code, expected_codes[value]) == 0);
+    else assert(code == nullptr);
+    assert(confirmed_fault_code(ProtocolVariant::LEGACY, value) == nullptr);
+    assert(confirmed_fault_code(ProtocolVariant::AUTO, value) == nullptr);
+
+    // Check end-to-end parsing from two valid original-style C/F frames.
+    MainboardDiagnostics fault_rx;
+    auto c = avenli_display_bench::make_frame(static_cast<uint8_t>(value), false);
+    auto f = avenli_display_bench::make_frame(static_cast<uint8_t>(value), true);
+    assert(fault_rx.observe(c.data(), true, false, 100));
+    assert(fault_rx.matching_byte2() == -1);
+    assert(fault_rx.observe(f.data(), true, false, 200));
+    assert(fault_rx.matching_byte2() == value);
+    assert(confirmed_fault_code(ProtocolVariant::ALTERNATE, fault_rx.matching_byte2()) == code);
+    fault_rx.expire(5200);
+    assert(fault_rx.matching_byte2() == -1);
+  }
   assert(confirmed_fault_code(ProtocolVariant::ALTERNATE, -1) == nullptr);
   for (int value = 0; value < 256; value++) {
     for (bool fahrenheit : {false, true}) {
