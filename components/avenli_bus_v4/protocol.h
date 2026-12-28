@@ -73,67 +73,6 @@ inline const char *confirmed_fault_code(ProtocolVariant variant, int matching_by
   }
 }
 
-// Experimental connected-panel test. A single additional nonzero alarm frame
-// is permitted only with the exact idling pattern and cadence observed on
-// the author's alternate pump. Genuine mainboard telegrams are not edited.
-class PanelAlarmTestGate {
- public:
-  void observe_display(const uint8_t *p, bool valid, uint32_t now) {
-    panel_idle_ = valid && frame_checksum(p) == p[3] && p[2] == 0 &&
-                  (p[1] == 0 || p[1] == 0x10) &&
-                  ((p[1] & 0x10) ? (p[0] >= 50 && p[0] <= 113)
-                                 : (p[0] >= 10 && p[0] <= 45));
-    panel_end_ = now;
-    if (!panel_idle_) reset_main_();
-  }
-
-  void observe_main(const uint8_t *p, bool valid, uint32_t now, uint32_t gap_us) {
-    const bool f = (p[1] & 8) != 0;
-    const bool idle = valid && frame_checksum(p) == p[3] && p[2] == 0 &&
-                      p[1] == (f ? 0x98 : 0x90) &&
-                      (f ? (p[0] >= 36 && p[0] <= 104)
-                         : (p[0] >= 2 && p[0] <= 40));
-    // Do not infer safety from an idle telegram. Only this known capture shape
-    // and a consistent measured quiet window are eligible for the test.
-    if (!idle || !panel_idle_ || gap_us < 98000 || gap_us > 140000) {
-      reset_main_();
-      return;
-    }
-    const uint8_t idx = f ? 1 : 0;
-    for (uint8_t i = 0; i < 4; ++i) frames_[idx][i] = p[i];
-    received_[idx] = now;
-    seen_[idx] = true;
-    if (good_ < 3) ++good_;
-    last_class_ = idx;
-  }
-
-  bool build(uint8_t raw, uint32_t now, uint8_t *out) const {
-    // Only documented alarm candidates, never a synthetic no-fault code.
-    if (raw < 1 || raw > 7 || !panel_idle_ || good_ < 3 ||
-        !seen_[0] || !seen_[1] ||
-        now - received_[0] > 750000 || now - received_[1] > 750000 ||
-        now - panel_end_ < 8000 || now - panel_end_ > 18000)
-      return false;
-    const auto &last = frames_[last_class_];
-    for (uint8_t i = 0; i < 4; ++i) out[i] = last[i];
-    out[2] = raw;
-    out[3] = frame_checksum(out);
-    return true;
-  }
- private:
-  void reset_main_() {
-    good_ = 0;
-    seen_[0] = seen_[1] = false;
-  }
-  bool panel_idle_{false};
-  uint32_t panel_end_{0};
-  uint8_t frames_[2][4]{};
-  uint32_t received_[2]{};
-  bool seen_[2]{};
-  uint8_t good_{0};
-  uint8_t last_class_{0};
-};
-
 inline bool plausible_panel_setpoint(const uint8_t *p) {
   return (p[1] & 0x10) ? (p[0] >= 50 && p[0] <= 113)
                         : (p[0] >= 10 && p[0] <= 45);
