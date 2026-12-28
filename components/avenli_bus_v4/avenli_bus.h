@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include "protocol.h"
 #include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -71,6 +72,10 @@ class AvenliBusV4 : public Component {
   void set_max_setpoint(uint8_t v) { max_setpoint_ = v; }
   void set_min_setpoint(uint8_t v) { min_setpoint_ = v; }
   void set_command_mode(uint8_t v) { command_mode_ = v; }
+  void set_protocol_variant(uint8_t v) { protocol_variant_ = static_cast<ProtocolVariant>(v); }
+  void set_raw_byte_sensor(uint8_t frame, uint8_t byte, sensor::Sensor *s) {
+    if (frame < 3 && byte < 4) raw_byte_sensors_[frame][byte] = s;
+  }
   void set_current_temperature_sensor(sensor::Sensor *s) { temp_sensor_ = s; }
   void set_setpoint_sensor(sensor::Sensor *s) { setpoint_sensor_ = s; }
   void set_pump_sensor(binary_sensor::BinarySensor *s) { pump_sensor_ = s; }
@@ -156,6 +161,7 @@ class AvenliBusV4 : public Component {
   uint8_t max_setpoint_{40};
   uint8_t min_setpoint_{20};
   uint8_t command_mode_{COMMAND_MODE_LEVEL};
+  ProtocolVariant protocol_variant_{ProtocolVariant::LEGACY};
 
   // ---- control state (shared core 0 / core 1) ----
   volatile bool control_requested_{false};  // set by HA
@@ -215,6 +221,7 @@ class AvenliBusV4 : public Component {
   uint32_t changes_logged_{0};
 
   // ---- entities ----
+  sensor::Sensor *raw_byte_sensors_[3][4]{};  // panel, main-C, main-F
   sensor::Sensor *temp_sensor_{nullptr};
   sensor::Sensor *setpoint_sensor_{nullptr};
   binary_sensor::BinarySensor *pump_sensor_{nullptr};
