@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.9.4 — 2026-12-28 (passive mainboard fault research)
+
+- Optional raw mainboard C/F telegram text sensors and an explicitly unverified fault candidate.
+- Observe original checksum-valid mainboard frames independently of status parsing; expire missing data after five seconds.
+- Log nonzero byte 2 transitions at INFO. Matching 0x06 is only a candidate for E6, not a confirmed mapping or safety signal.
+- No changes to the bridge, command transmission or heater control; hardware validation still required.
+
 ## 1.9.3 — 2026-12-28 (automatic protocol detection)
 
 - Default `protocol_variant: auto`: identify legacy or alternate from three consecutive checksum-valid plausible panel frames; lock until reboot.
