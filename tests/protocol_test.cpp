@@ -96,6 +96,39 @@ int main() {
   assert(avenli_display_bench::valid_panel_request(request_wave));
   request[3] = 0;
   assert(!avenli_display_bench::valid_panel_request(avenli_display_bench::waveform(request)));
+  PanelAlarmTestGate gate;
+  uint8_t simulated[4]{};
+  const uint8_t panel_idle[] = {0x26, 0x00, 0x00, 0x26};
+  const uint8_t c_idle[] = {0x0E, 0x90, 0x00, 0x9E};
+  const uint8_t f_idle[] = {0x38, 0x98, 0x00, 0xD0};
+  const uint8_t c_alarm[] = {0x0E, 0x90, 0x06, 0xA4};
+  assert(!gate.build(6, 10000, simulated));
+  gate.observe_display(panel_idle, true, 1000);
+  gate.observe_main(c_idle, true, 150000, 110000);
+  gate.observe_display(panel_idle, true, 210000);
+  gate.observe_main(f_idle, true, 360000, 110000);
+  gate.observe_display(panel_idle, true, 420000);
+  gate.observe_main(c_idle, true, 570000, 110000);
+  gate.observe_display(panel_idle, true, 630000);
+  assert(!gate.build(0, 640000, simulated));
+  assert(!gate.build(8, 640000, simulated));
+  assert(!gate.build(6, 631000, simulated));
+  assert(!gate.build(6, 650000, simulated));
+  for (uint8_t value = 1; value <= 7; ++value) {
+    assert(gate.build(value, 640000, simulated));
+    assert(simulated[0] == c_idle[0] && simulated[1] == c_idle[1] &&
+           simulated[2] == value && simulated[3] == frame_checksum(simulated));
+  }
+  gate.observe_main(c_alarm, true, 780000, 110000);
+  gate.observe_display(panel_idle, true, 840000);
+  assert(!gate.build(6, 850000, simulated));
+  gate.observe_main(c_idle, true, 990000, 40000);
+  assert(!gate.build(6, 1000000, simulated));
+  const uint8_t panel_active[] = {0x26, 0x02, 0x00, 0x28};
+  gate.observe_display(panel_active, true, 1050000);
+  assert(!gate.build(6, 1060000, simulated));
+  gate.observe_main(c_idle, false, 1200000, 110000);
+  assert(!gate.build(6, 1210000, simulated));
   uint8_t patched[] = {0x25,0x06,0x00,0};
   patched[3] = frame_checksum(patched);
   assert(patched[2] == alternate[2] && patched[3] == 0x2B);
