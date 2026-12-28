@@ -58,12 +58,12 @@ light:
     pin: 48
     restore_mode: ALWAYS_OFF
 
-# V1.9.7: original transparent bridge + optional Home Assistant control.
+# V1.9.8: original transparent bridge + optional Home Assistant control.
 # HA control always starts disabled on restart.
 avenli_bus_v4:
   display_bus_pin: GPIO4
   mainboard_bus_pin: GPIO5
-  debug_level: 2
+  debug_level: 1
 
   # Limit HA requests; firmware also enforces an absolute ceiling of 42 C.
   max_setpoint: 40
@@ -102,51 +102,6 @@ avenli_bus_v4:
     name: "Mainboard fejlkode"
   mainboard_fault_raw:
     name: "Mainboard fejlkode rå"
-  mainboard_fault_candidate:
-    name: "Mainboard fejlkandidat"
-  mainboard_c_frame:
-    name: "Mainboard C telegram"
-  mainboard_f_frame:
-    name: "Mainboard F telegram"
-
-  # Optional raw RX bytes (decimal), for protocol research.
-  panel_byte0:
-    name: "Panel Byte 0"
-  panel_byte1:
-    name: "Panel Byte 1"
-  panel_byte2:
-    name: "Panel Byte 2"
-  panel_byte3:
-    name: "Panel Byte 3"
-  main_c_byte0:
-    name: "Mainboard C Byte 0"
-  main_c_byte1:
-    name: "Mainboard C Byte 1"
-  main_c_byte2:
-    name: "Mainboard C Byte 2"
-  main_c_byte3:
-    name: "Mainboard C Byte 3"
-  main_f_byte0:
-    name: "Mainboard F Byte 0"
-  main_f_byte1:
-    name: "Mainboard F Byte 1"
-  main_f_byte2:
-    name: "Mainboard F Byte 2"
-  main_f_byte3:
-    name: "Mainboard F Byte 3"
-
-globals:
-  - id: marker_no
-    type: int
-    initial_value: "0"
-
-button:
-  - platform: template
-    name: "Avenli log-markør"
-    on_press:
-      - lambda: |-
-          id(marker_no) += 1;
-          ESP_LOGI("MARKER", "========== MARKØR %d ==========", id(marker_no));
 
 sensor:
   - platform: internal_temperature
