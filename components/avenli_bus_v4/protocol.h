@@ -15,6 +15,45 @@ inline uint8_t frame_checksum(const uint8_t *p) {
   return static_cast<uint8_t>(p[0] + p[1] + p[2]);
 }
 
+// Passive diagnostics, independent of the selected protocol variant.
+// Byte 2 is NOT a verified fault field. Preserve both original frame classes.
+class MainboardDiagnostics {
+ public:
+  static constexpr uint32_t FRESH_MS = 5000;
+  struct Frame {
+    uint8_t bytes[4]{};
+    uint32_t received_ms{0};
+    bool valid{false};
+  };
+
+  bool observe(const uint8_t *p, bool checksum_ok, bool poll, uint32_t now) {
+    if (!checksum_ok || poll || frame_checksum(p) != p[3]) return false;
+    Frame &frame = frames_[(p[1] & 0x08) ? 1 : 0];
+    const bool code_changed = !frame.valid || frame.bytes[2] != p[2];
+    for (uint8_t i = 0; i < 4; i++) frame.bytes[i] = p[i];
+    frame.received_ms = now;
+    frame.valid = true;
+    return code_changed;
+  }
+
+  void expire(uint32_t now) {
+    for (auto &frame : frames_)
+      if (frame.valid && now - frame.received_ms >= FRESH_MS) frame.valid = false;
+  }
+
+  const Frame &frame(uint8_t index) const { return frames_[index]; }
+
+  // Matching values across both classes are evidence, not proof of an error.
+  int matching_byte2() const {
+    return frames_[0].valid && frames_[1].valid &&
+                   frames_[0].bytes[2] == frames_[1].bytes[2]
+               ? frames_[0].bytes[2] : -1;
+  }
+
+ private:
+  Frame frames_[2]{};
+};
+
 inline bool plausible_panel_setpoint(const uint8_t *p) {
   return (p[1] & 0x10) ? (p[0] >= 50 && p[0] <= 113)
                         : (p[0] >= 10 && p[0] <= 45);
