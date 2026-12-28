@@ -54,6 +54,16 @@ class MainboardDiagnostics {
   Frame frames_[2]{};
 };
 
+// Only confirmed on the author's alternate-protocol spa: 0x06 was E6
+// on the physical panel, 0x00 was observed after the error cleared.
+// Do not extrapolate to other codes or the legacy variant.
+inline const char *confirmed_fault_code(ProtocolVariant variant, int matching_byte2) {
+  if (variant != ProtocolVariant::ALTERNATE) return nullptr;
+  if (matching_byte2 == 0x06) return "E6";
+  if (matching_byte2 == 0x00) return "No reported fault code";
+  return nullptr;
+}
+
 inline bool plausible_panel_setpoint(const uint8_t *p) {
   return (p[1] & 0x10) ? (p[0] >= 50 && p[0] <= 113)
                         : (p[0] >= 10 && p[0] <= 45);
