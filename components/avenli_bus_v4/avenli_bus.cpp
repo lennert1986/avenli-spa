@@ -5,6 +5,7 @@
 #include <cmath>
 #include "soc/gpio_struct.h"
 #include "esp_system.h"
+#include "esp_idf_version.h"
 #include "esp_rom_gpio.h"
 #include "soc/gpio_sig_map.h"
 #include "soc/soc_caps.h"
@@ -572,8 +573,14 @@ bool AvenliBusV4::setup_rmt_() {
   cfg.trans_queue_depth = 1;
   // RMT default initial level is zero. Invert so zero means released HIGH.
   cfg.flags.invert_out = true;
+#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(6, 0, 0)
   cfg.flags.io_loop_back = true;
   cfg.flags.io_od_mode = true;
+#else
+  // IDF 6 removed these RMT flags; explicitly set the pad before connecting.
+  if (gpio_od_enable(main_gpio_) != ESP_OK || gpio_input_enable(main_gpio_) != ESP_OK)
+    return false;
+#endif
   const esp_err_t channel_result = rmt_new_tx_channel(&cfg, &tx_rmt_);
   gpio_io_config_t io{};
   const esp_err_t io_result = channel_result == ESP_OK ? gpio_get_io_config(main_gpio_, &io) : channel_result;
@@ -602,6 +609,8 @@ bool AvenliBusV4::setup_rmt_() {
     ESP_LOGW(TAG, "RMT enable failed: %d", static_cast<int>(enable_result));
     return false;
   }
+  // Enabling the channel must not change the passive route.
+  disconnect_rmt_();
   tx_rmt_ready_.store(true);
   return true;
 }
@@ -633,6 +642,12 @@ void AvenliBusV4::try_start_tx_() {
   tx_started_us_ = tx_readback_last_us_ = now_us32();
   tx_active_.store(true, std::memory_order_release);
   esp_rom_gpio_connect_out_signal(main_gpio_, tx_rmt_signal_, true, false);
+  gpio_io_config_t io{};
+  if (gpio_get_io_config(main_gpio_, &io) != ESP_OK || !io.od || !io.ie ||
+      io.sig_out != tx_rmt_signal_) {
+    fail_tx_(TX_RMT_START);
+    return;
+  }
   if (gpio_get_level_fast(main_gpio_) == 0) {
     fail_tx_(TX_READBACK);
     return;
